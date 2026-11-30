@@ -55,6 +55,7 @@ public final class SingleplayerLoggerSmoke {
                     .anyMatch(type -> type.getSimpleName().equals("RecoveryEntityLevelAccessor"));
             if (recoveryMixin || CartAutomationHooks.installed())
                 throw new AssertionError("Logger installed server hooks on the client");
+            minecraft.level.disconnect();
             minecraft.disconnect(new TitleScreen());
             if (Files.exists(data.resolve("avilixlogger-capture.coverage"))
                     || Files.exists(data.resolve("avilixlogger_data.dat"))
