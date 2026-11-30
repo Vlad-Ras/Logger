@@ -41,7 +41,7 @@ public final class RecoveryJournal {
         /** Called only once all changes/compensation have been flushed, or before any mutation. */
         public void retire() {
             if(!done())throw new IllegalStateException("Журнал восстановления ещё записывается");
-            io(()->{if(Files.deleteIfExists(path))forceDirectory(path.getParent());return null;}).join();
+            io(()->{if(Files.deleteIfExists(path))DurableFiles.forceDirectory(path.getParent());return null;}).join();
         }
     }
     private RecoveryJournal() {}
@@ -76,7 +76,7 @@ public final class RecoveryJournal {
     private static long[] longs(List<Long> ids){return ids.stream().mapToLong(Long::longValue).toArray();}
     private static void writeDocument(Path file,CompoundTag root) throws Exception {
         Path dir=file.getParent();
-        if(!Files.exists(dir)){Files.createDirectories(dir);forceDirectory(dir.getParent());}
+        if(!Files.exists(dir)){Files.createDirectories(dir);DurableFiles.forceDirectory(dir.getParent());}
         if(Files.exists(file))throw new FileAlreadyExistsException(file.toString());
         Path temporary=dir.resolve(file.getFileName()+".tmp");
         var digest=MessageDigest.getInstance("SHA-256");
@@ -90,7 +90,7 @@ public final class RecoveryJournal {
                 channel.force(true);
             }
             Files.move(temporary,file,StandardCopyOption.ATOMIC_MOVE);
-            forceDirectory(dir);
+            DurableFiles.forceDirectory(dir);
         } finally {Files.deleteIfExists(temporary);}
     }
     private static CompoundTag readDocument(Path file) throws Exception {
@@ -183,8 +183,8 @@ public final class RecoveryJournal {
     }
     private static Path committedPath(Path file){return file.resolveSibling(file.getFileName().toString().replace(".scene",".committed"));}
     private static void commitFile(Path file,List<Long> ids) throws Exception {
-        if(ids.isEmpty()){if(Files.deleteIfExists(file))forceDirectory(file.getParent());return;}
-        Path committed=committedPath(file);Files.move(file,committed,StandardCopyOption.ATOMIC_MOVE);forceDirectory(file.getParent());
+        if(ids.isEmpty()){if(Files.deleteIfExists(file))DurableFiles.forceDirectory(file.getParent());return;}
+        Path committed=committedPath(file);Files.move(file,committed,StandardCopyOption.ATOMIC_MOVE);DurableFiles.forceDirectory(file.getParent());
         sealReceipt(committed,ids);
     }
     private static void sealReceipt(Path committed,List<Long> ids) throws Exception {
@@ -195,7 +195,7 @@ public final class RecoveryJournal {
         } else {
             var root=new CompoundTag();root.putInt("Version",VERSION);root.putString("Kind","receipt");root.putLongArray("Events",longs(ids));writeDocument(receipt,root);
         }
-        Files.delete(committed);forceDirectory(committed.getParent());
+        Files.delete(committed);DurableFiles.forceDirectory(committed.getParent());
     }
     private static CompoundTag encode(RollbackEngine.ReplayCheckpoint value) {
         var tag=new CompoundTag();tag.put("State",value.state());
@@ -209,10 +209,6 @@ public final class RecoveryJournal {
             throw new IOException("Повреждённые NBT/слоты в журнале");
         return new RollbackEngine.ReplayCheckpoint(tag.getCompound("State"),tag.contains("BlockEntity")?tag.getCompound("BlockEntity"):null,
                 tag.contains("Slots")?tag.getCompound("Slots"):null);
-    }
-    private static void forceDirectory(Path dir) throws IOException {
-        // Failing here refuses mutation rather than silently claiming crash durability on this filesystem.
-        try(var channel=FileChannel.open(dir,StandardOpenOption.READ)){channel.force(true);}
     }
     private static final class LimitedInput extends FilterInputStream {
         private long remaining;

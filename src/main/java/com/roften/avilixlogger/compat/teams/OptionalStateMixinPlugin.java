@@ -27,7 +27,7 @@ public abstract class OptionalStateMixinPlugin implements IMixinConfigPlugin {
             });
             try (var input = Objects.requireNonNull(MixinService.getService().getResourceAsStream(config));
                  var reader = new InputStreamReader(input, StandardCharsets.UTF_8)) {
-                for (var mixin : JsonParser.parseReader(reader).getAsJsonObject().getAsJsonArray("mixins")) preflight.check(pkg.replace('.', '/') + '/' + mixin.getAsString());
+                for (var mixin : JsonParser.parseReader(reader).getAsJsonObject().getAsJsonArray("server")) preflight.check(pkg.replace('.', '/') + '/' + mixin.getAsString());
             }
             enabled = true;
         } catch (Exception | LinkageError failure) { org.slf4j.LoggerFactory.getLogger("AvilixLogger/" + modId).warn("Optional mutation audit disabled: {}", failure.toString()); }

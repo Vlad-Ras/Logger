@@ -21,7 +21,7 @@ public final class CreatePreflightTest {
         var loader = CreatePreflightTest.class.getClassLoader();
         var config = JsonParser.parseReader(new InputStreamReader(loader.getResourceAsStream("avilixlogger_create_trains.mixins.json"))).getAsJsonObject();
         int failed = 0;
-        for (var name : config.getAsJsonArray("mixins")) {
+        for (var name : config.getAsJsonArray("server")) {
             try { new Preflight(n -> raw(loader, n)).check("com/roften/avilixlogger/compat/create/mixin/" + name.getAsString()); }
             catch (Exception e) { failed++; System.err.println(e.getMessage()); }
         }

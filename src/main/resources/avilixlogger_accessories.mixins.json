@@ -4,7 +4,7 @@
   "package": "com.roften.avilixlogger.compat.accessories.mixin",
   "plugin": "com.roften.avilixlogger.compat.accessories.mixin.AccessoriesMixinPlugin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": [
+  "server": [
     "InventoryMixin",
     "BulkInventoryMixin",
     "ContainerMixin",

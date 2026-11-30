@@ -3,7 +3,7 @@
   "minVersion": "0.8",
   "package": "com.roften.avilixlogger.compat.airplanes.mixin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": [
+  "server": [
     "VehicleEntityMixin",
     "VehicleItemMixin"
   ],

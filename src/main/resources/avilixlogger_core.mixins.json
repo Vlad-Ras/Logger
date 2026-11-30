@@ -3,7 +3,7 @@
   "minVersion": "0.8",
   "package": "com.roften.avilixlogger.mixin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": [
+  "server": [
     "ServerLevelSetBlockMixin",
     "ServerChatListenerMixin",
     "ServerCommandListenerMixin",

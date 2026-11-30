@@ -4,7 +4,7 @@
   "package": "com.roften.avilixlogger.compat.opac.mixin",
   "plugin": "com.roften.avilixlogger.compat.opac.mixin.OpenPacMixinPlugin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": [
+  "server": [
     "AnchorsMixin",
     "ClaimsMixin",
     "ClaimRequestCauseMixin",

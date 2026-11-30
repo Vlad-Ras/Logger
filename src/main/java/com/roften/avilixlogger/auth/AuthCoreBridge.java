@@ -35,6 +35,7 @@ public final class AuthCoreBridge {
     private AuthCoreBridge() {}
 
     public static boolean attach(MinecraftServer server) {
+        if (server != null && !server.isDedicatedServer()) return false;
         activeServer = server;
         INVALIDATION.incrementAndGet();
         return isAuthorized(server);
@@ -45,6 +46,7 @@ public final class AuthCoreBridge {
     }
 
     public static boolean isAuthorized(MinecraftServer server) {
+        if (server != null && !server.isDedicatedServer()) return false;
         boolean allowed = checkAuthorization(server);
         if (!allowed) INVALIDATION.incrementAndGet();
         com.roften.avilixlogger.core.CaptureCoverage.authorization(allowed);

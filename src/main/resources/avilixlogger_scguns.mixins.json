@@ -4,7 +4,7 @@
   "package": "com.roften.avilixlogger.compat.scguns.mixin",
   "plugin": "com.roften.avilixlogger.compat.scguns.mixin.ScgunsMixinPlugin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": [
+  "server": [
     "ServerGunFireMixin",
     "ScgunsProjectileTraceMixin",
     "VanillaProjectileTraceMixin",

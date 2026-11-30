@@ -122,10 +122,12 @@ public final class CaptureCoverage {
         Ledger(Path file,Settings settings,boolean allowed) throws IOException {
             this.file=file;
             // A pending replacement is evidence of an interrupted boundary, even if the old file is intact.
-            if(Files.exists(temporary(file),LinkOption.NOFOLLOW_LINKS)) {
-                if(Files.isSymbolicLink(file.getParent())||!Files.isRegularFile(temporary(file),LinkOption.NOFOLLOW_LINKS))throw new IOException("Недостоверная незавершённая метка покрытия");
-                Files.move(temporary(file),file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
-                forceDirectory(file.getParent());
+            Path pending = temporary(file);
+            if (Files.exists(pending, LinkOption.NOFOLLOW_LINKS)) {
+                if (Files.isSymbolicLink(file)) throw new IOException("Ссылка вместо метки покрытия");
+                readDocument(pending);
+                Files.move(pending, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                DurableFiles.forceDirectory(file.getParent());
             }
             if(Files.exists(file,LinkOption.NOFOLLOW_LINKS))document=read(file);
             configure(settings,allowed);
@@ -155,32 +157,39 @@ public final class CaptureCoverage {
             // Clear admission before waiting for I/O. A failed boundary cannot certify another proof.
             failed=true;
             try {java.util.concurrent.CompletableFuture.runAsync(()->{try{write(file,next);}catch(IOException problem){throw new java.util.concurrent.CompletionException(problem);}},IO).join();document=next;failed=false;}
-            catch(java.util.concurrent.CompletionException problem){
+            catch(java.util.concurrent.CompletionException | java.util.concurrent.RejectedExecutionException problem){
+                var failure = new IOException("Не удалось записать метку покрытия",
+                        problem instanceof java.util.concurrent.CompletionException ? problem.getCause() : problem);
                 // Do not leave a readable old permit when a replacement failed (for example ENOSPC).
-                try{Files.deleteIfExists(file);forceDirectory(file.getParent());}
-                catch(IOException revokeFailure){problem.addSuppressed(revokeFailure);}
-                throw new IOException("Не удалось записать метку покрытия",problem.getCause());
+                try{if(Files.deleteIfExists(file))DurableFiles.forceDirectory(file.getParent());}
+                catch(IOException revokeFailure){failure.addSuppressed(revokeFailure);}
+                throw failure;
             }
         }
     }
     private static Path temporary(Path file){return file.resolveSibling(file.getFileName()+".pending");}
     private static void write(Path file,Document value) throws IOException {
         boolean newDirectory=!Files.exists(file.getParent());Files.createDirectories(file.getParent());
-        if(newDirectory)forceDirectory(file.getParent().getParent());
+        if(newDirectory)DurableFiles.forceDirectory(file.getParent().getParent());
         if(Files.isSymbolicLink(file.getParent())||Files.isSymbolicLink(file))throw new IOException("Ссылка вместо метки покрытия");
         String body="AVILIX-COVERAGE-1\n"+value.epoch()+"\n"+value.signature()+"\n"+value.complete()+"\n";
         var bytes=(body+hash(body)+"\n").getBytes(StandardCharsets.UTF_8);
         try(var channel=FileChannel.open(temporary(file),StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE)) {
             var buffer=ByteBuffer.wrap(bytes);while(buffer.hasRemaining())channel.write(buffer);channel.force(true);
         }
-        // Make the pending boundary durable before replacing the previous permit.
-        forceDirectory(file.getParent());
+        // Sync the pending entry on filesystems where directory flushing is available.
+        DurableFiles.forceDirectory(file.getParent());
         Files.move(temporary(file),file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
-        forceDirectory(file.getParent());
+        DurableFiles.forceDirectory(file.getParent());
     }
     private static Document read(Path file) throws IOException {
-        if(Files.exists(temporary(file),LinkOption.NOFOLLOW_LINKS)||!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)
-                ||Files.isSymbolicLink(file.getParent())||Files.size(file)>1024)throw new IOException("Недостоверная метка покрытия: "+file);
+        if (Files.exists(temporary(file), LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Не завершена запись метки покрытия: " + file);
+        return readDocument(file);
+    }
+    private static Document readDocument(Path file) throws IOException {
+        if(!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)||Files.isSymbolicLink(file.getParent())
+                ||Files.size(file)>1024)throw new IOException("Недостоверная метка покрытия: "+file);
         var lines=Files.readAllLines(file,StandardCharsets.UTF_8);
         if(lines.size()!=5||!lines.get(0).equals("AVILIX-COVERAGE-1")||!Set.of("true","false").contains(lines.get(3)))throw new IOException("Повреждена метка покрытия");
         String body=String.join("\n",lines.subList(0,4))+"\n";
@@ -192,5 +201,4 @@ public final class CaptureCoverage {
         try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}
         catch(java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
     }
-    private static void forceDirectory(Path directory) throws IOException {try(var channel=FileChannel.open(directory,StandardOpenOption.READ)){channel.force(true);}}
 }

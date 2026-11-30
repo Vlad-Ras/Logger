@@ -14,10 +14,12 @@ import com.roften.avilixlogger.net.LoggerNetworkHooks;
 import org.slf4j.Logger;
 
 import net.neoforged.bus.api.IEventBus;
+import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.event.config.ModConfigEvent;
+import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
@@ -44,15 +46,15 @@ public final class AvilixLoggerMod {
     public AvilixLoggerMod(IEventBus modEventBus, ModContainer modContainer) {
         modContainer.registerConfig(ModConfig.Type.COMMON, LoggerConfig.SPEC);
 
-        // Mod bus listeners
+        // Both distributions register the optional protocol for multiplayer clients.
+        modEventBus.addListener(LoggerNetwork::registerPayloads);
+        if (FMLEnvironment.dist == Dist.CLIENT) {
+            tryInitClient(modEventBus);
+            return;
+        }
+
         modEventBus.addListener(ModConfigEvent.Loading.class, LoggerConfig::refreshCreateCartHistoryLimit);
         modEventBus.addListener(ModConfigEvent.Reloading.class, LoggerConfig::refreshCreateCartHistoryLimit);
-        modEventBus.addListener(LoggerNetwork::registerPayloads);
-
-        // Optional client bootstrap (GUI hooks, keybinds, etc.)
-        // NeoForge 21.1.x: DistExecutor may not be present depending on the toolchain.
-        // We keep this mod single-jar and avoid hard-linking client classes on dedicated servers.
-        tryInitClient(modEventBus);
 
         // Server/game events
         if(com.roften.avilixlogger.compat.scguns.ScgunsSupport.available()){
@@ -109,7 +111,6 @@ public final class AvilixLoggerMod {
             NeoForge.EVENT_BUS.addListener(com.roften.avilixlogger.compat.backpacked.BackpackEvents::death);
             NeoForge.EVENT_BUS.addListener(com.roften.avilixlogger.compat.backpacked.BackpackEvents::itemJoin);
             NeoForge.EVENT_BUS.addListener(com.roften.avilixlogger.compat.backpacked.BackpackEvents::itemLeave);
-            NeoForge.EVENT_BUS.addListener(com.roften.avilixlogger.compat.backpacked.BackpackEvents::tooltip);
         }
     }
 
@@ -197,15 +198,10 @@ public final class AvilixLoggerMod {
      */
     private static void tryInitClient(IEventBus modEventBus) {
         try {
-            // net.neoforged.fml.loading.FMLEnvironment#dist is present on both sides
-            Class<?> env = Class.forName("net.neoforged.fml.loading.FMLEnvironment");
-            Object dist = env.getField("dist").get(null);
-            if (dist != null && dist.toString().equalsIgnoreCase("CLIENT")) {
-                Class<?> bootstrap = Class.forName("com.roften.avilixlogger.client.ClientBootstrap");
-                bootstrap.getMethod("init", IEventBus.class).invoke(null, modEventBus);
-            }
+            Class<?> bootstrap = Class.forName("com.roften.avilixlogger.client.ClientBootstrap");
+            bootstrap.getMethod("init", IEventBus.class).invoke(null, modEventBus);
         } catch (Throwable ignored) {
-            // Not a client environment or classes not present; ignore.
+            // Client bootstrap is optional.
         }
     }
 }

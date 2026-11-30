@@ -4,7 +4,7 @@
   "package": "com.roften.avilixlogger.compat.createcobblestone.mixin",
   "plugin": "com.roften.avilixlogger.compat.createcobblestone.mixin.CreateCobblestoneMixinPlugin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": [
+  "server": [
     "GeneratorMixin",
     "GeneratorLifecycleMixin"
   ],

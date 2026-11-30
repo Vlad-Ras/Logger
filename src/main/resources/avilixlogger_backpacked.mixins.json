@@ -4,7 +4,7 @@
   "package": "com.roften.avilixlogger.compat.backpacked.mixin",
   "plugin": "com.roften.avilixlogger.compat.backpacked.mixin.BackpackedMixinPlugin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": [
+  "server": [
     "BackpackSyncedKeyReservationMixin",
     "BackpackUnlockReservationMixin",
     "BackpackCountReservationMixin",

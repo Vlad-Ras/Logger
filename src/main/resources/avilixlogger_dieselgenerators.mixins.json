@@ -4,7 +4,7 @@
   "package": "com.roften.avilixlogger.compat.dieselgenerators.mixin",
   "plugin": "com.roften.avilixlogger.compat.dieselgenerators.mixin.DieselGeneratorsMixinPlugin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": [
+  "server": [
     "AcceptedSprayerShotMixin",
     "AcceptedTurretShotMixin",
     "BarrelTickMixin",

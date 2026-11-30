@@ -36,7 +36,7 @@ public final class CreateMixinPlugin implements IMixinConfigPlugin {
                         return node;
                     }
                 });
-                for (var entry : config.getAsJsonArray("mixins")) checker.check(pkg.replace('.', '/') + '/' + entry.getAsString());
+                for (var entry : config.getAsJsonArray("server")) checker.check(pkg.replace('.', '/') + '/' + entry.getAsString());
             }
             CreateSupport.publish(true, "Create " + version + ": all mixin targets verified");
             LoggerFactory.getLogger("AvilixLogger/Create").info(CreateSupport.diagnostic());

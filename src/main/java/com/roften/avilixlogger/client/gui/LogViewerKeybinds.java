@@ -36,6 +36,7 @@ public final class LogViewerKeybinds {
         if (mc == null || mc.player == null) return;
 
         while (OPEN_GUI.consumeClick()) {
+            if (mc.getSingleplayerServer() != null) continue;
             // Ask the server to open the GUI (permission checked server-side).
             if(mc.getConnection()!=null&&mc.getConnection().hasChannel(C2SOpenGuiPayload.TYPE))PacketDistributor.sendToServer(new C2SOpenGuiPayload());
             else mc.gui.getChat().addMessage(net.minecraft.network.chat.Component.literal("GUI логгера недоступен: установите одинаковую версию на клиент и сервер или используйте /log help."));

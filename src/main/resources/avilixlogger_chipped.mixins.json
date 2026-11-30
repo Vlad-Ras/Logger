@@ -4,7 +4,7 @@
   "package": "com.roften.avilixlogger.compat.chipped.mixin",
   "plugin": "com.roften.avilixlogger.compat.chipped.mixin.ChippedMixinPlugin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": ["WorkbenchMenuMixin"],
+  "server": ["WorkbenchMenuMixin"],
   "client": [],
   "injectors": {"defaultRequire": 1}
 }

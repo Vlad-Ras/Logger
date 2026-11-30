@@ -41,7 +41,7 @@ public final class ExactModpackPreflightTest {
         if(requiredClass!=null&&!classes.containsKey(requiredClass+".class")) {System.out.println("EXACT_PREFLIGHT_SKIP "+config+": mod absent");return;}
         var json=JsonParser.parseReader(new InputStreamReader(Objects.requireNonNull(loader.getResourceAsStream(config)),java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
         String pkg=json.get("package").getAsString().replace('.','/');int checked=0;var checker=new Preflight(this::raw);
-        for(var name:json.getAsJsonArray("mixins")) {checker.check(pkg+'/'+name.getAsString());checked++;}
+        for(var name:json.getAsJsonArray("server")) {checker.check(pkg+'/'+name.getAsString());checked++;}
         System.out.println("EXACT_PREFLIGHT_OK "+config+": "+checked+" mixins; "+(requiredClass==null?"runtime Minecraft raw bytecode":"supplied mod raw bytecode"));
     }
     public static void main(String[] args)throws Exception {

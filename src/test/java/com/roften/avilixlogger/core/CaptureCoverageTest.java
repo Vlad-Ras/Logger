@@ -7,7 +7,9 @@ import java.util.*;
 public final class CaptureCoverageTest {
     private static final CaptureCoverage.Settings FULL=new CaptureCoverage.Settings("full-capture-v1",true);
     static void run() throws Exception {
-        var directory=Files.createTempDirectory("capture-coverage");var file=directory.resolve("capture.coverage");
+        var directory=Files.createTempDirectory("capture-coverage");
+        var file=directory.resolve("data").resolve("capture.coverage");
+        var pending=file.resolveSibling(file.getFileName()+".pending");
         try {
             var ledger=new CaptureCoverage.Ledger(file,FULL,true);profile(ledger);var first=ledger.token();check(first!=null,"missing complete token");
             var proof=proof(first);CaptureCoverage.verify(file,List.of(proof));
@@ -30,19 +32,28 @@ public final class CaptureCoverageTest {
             var missing=directory.resolve("missing");refused(()->CaptureCoverage.verify(missing,List.of(current)),"unavailable");
             var saved=Files.readAllBytes(file);Files.writeString(file,"broken");
             refused(()->CaptureCoverage.verify(file,List.of(current)),"unavailable");Files.write(file,saved);
-            var link=directory.resolve("link");Files.createSymbolicLink(link,file);refused(()->CaptureCoverage.verify(link,List.of(current)),"unavailable");Files.delete(link);
-            Files.writeString(file.resolveSibling(file.getFileName()+".pending"),"incomplete");
+            verifySymlinkRefusal(directory.resolve("link"),file,current);
+            Files.writeString(pending,"incomplete");
             refused(()->CaptureCoverage.verify(file,List.of(current)),"unavailable");
             try{new CaptureCoverage.Ledger(file,FULL,true);throw new AssertionError("partial pending boundary was accepted");}catch(java.io.IOException expected){}
-            Files.delete(file); // interrupted pending was atomically adopted and is deliberately invalid
+            check(Files.exists(pending)&&Arrays.equals(saved,Files.readAllBytes(file)),
+                    "invalid pending boundary replaced the previous marker or lost interruption evidence");
+            Files.delete(file);
+            Files.delete(pending);
 
             ledger=new CaptureCoverage.Ledger(file,FULL,true);var beforeCrash=ledger.token();
-            var child=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin/java").toString(),"-cp",System.getProperty("java.class.path"),CaptureCoverageTest.class.getName(),file.toString())
+            saved=Files.readAllBytes(file);
+            String javaExecutable=ProcessHandle.current().info().command().orElseThrow();
+            var child=new ProcessBuilder(javaExecutable,"-cp",System.getProperty("java.class.path"),CaptureCoverageTest.class.getName(),file.toString())
                     .redirectErrorStream(true).start();
             if(!child.waitFor(30,java.util.concurrent.TimeUnit.SECONDS)){child.destroyForcibly();throw new AssertionError("coverage crash subprocess timed out");}
             var output=new String(child.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
             check(child.exitValue()==73&&output.contains("COVERAGE_BOUNDARY_DURABLE"),"real boundary crash failed: "+output);
+            check(Arrays.equals(saved,Files.readAllBytes(file))&&Files.exists(pending),
+                    "crash fixture did not preserve the old marker and the pending replacement");
+            refused(()->CaptureCoverage.verify(file,List.of(proof(beforeCrash))),"unavailable");
             var restarted=new CaptureCoverage.Ledger(file,FULL,true);
+            check(!Files.exists(pending),"restart left pending replacement after publishing the new marker");
             check(!beforeCrash.equals(restarted.token()),"new JVM reenabled the pre-gap proof");
             refused(()->CaptureCoverage.verify(file,List.of(proof(beforeCrash))),"coverage_gap");
             CaptureCoverage.verify(file,List.of(proof(restarted.token())));
@@ -62,12 +73,29 @@ public final class CaptureCoverageTest {
         } finally {try(var walk=Files.walk(directory)){for(var path:walk.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(path);}}
     }
     public static void main(String[] args) throws Exception {
-        var file=Path.of(args[0]);var ledger=new CaptureCoverage.Ledger(file,FULL,true);ledger.invalidate();
-        // Simulate death after durable pending publication but before replacing the old permit.
-        Files.copy(file,file.resolveSibling(file.getFileName()+".pending"));
-        try(var channel=java.nio.channels.FileChannel.open(file.resolveSibling(file.getFileName()+".pending"),StandardOpenOption.WRITE)){channel.force(true);}
-        try(var channel=java.nio.channels.FileChannel.open(file.getParent(),StandardOpenOption.READ)){channel.force(true);}
+        if (args.length == 0) {
+            run();
+            RecoveryJournalTest.run();
+            return;
+        }
+        var file=Path.of(args[0]);
+        var staged=file.resolveSibling("revocation");
+        new CaptureCoverage.Ledger(staged,FULL,false);
+        // Halt after staging a valid revocation, while the old complete marker is still in place.
+        Files.move(staged,file.resolveSibling(file.getFileName()+".pending"),StandardCopyOption.ATOMIC_MOVE);
+        DurableFiles.forceDirectory(file.getParent());
         System.out.println("COVERAGE_BOUNDARY_DURABLE");System.out.flush();Runtime.getRuntime().halt(73);
+    }
+    private static void verifySymlinkRefusal(Path link, Path file, PlayerBlockTransfer.Proof current) throws Exception {
+        try {
+            Files.createSymbolicLink(link, file);
+        } catch (FileSystemException denied) {
+            if (!System.getProperty("os.name").startsWith("Windows")) throw denied;
+            System.out.println("CAPTURE_COVERAGE_SYMLINK_SKIPPED: " + denied.getReason());
+            return;
+        }
+        refused(() -> CaptureCoverage.verify(link, List.of(current)), "unavailable");
+        Files.delete(link);
     }
     private static void profile(CaptureCoverage.Ledger ledger) throws Exception {
         long total=0,max=0;

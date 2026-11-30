@@ -497,6 +497,14 @@ tasks.register('testAsyncPipeline', JavaExec) {
     systemProperty 'avilixlogger.ae2Version', project.findProperty('compatAe2Version') ?: '19.2.12'
 }
 
+tasks.register('testRecoveryFilesystem', JavaExec) {
+    group = 'verification'
+    description = 'Checks coverage and recovery journal publication on the host filesystem.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.roften.avilixlogger.core.CaptureCoverageTest'
+}
+
 tasks.register('testCreatePreflight', JavaExec) {
     group = 'verification'
     description = 'Checks raw Create mixin targets and injected compatibility faults without initializing Minecraft.'

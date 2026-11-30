@@ -31,7 +31,7 @@ public final class CaptureMutationNativeSmoke {
         var ledger=new CaptureCoverage.Ledger(file,FULL,true);var field=CaptureCoverage.class.getDeclaredField("active");field.setAccessible(true);field.set(null,ledger);
         var token=ledger.token();var scene=scene(level,target(desired,List.of(before,desired)));drain(scene);check(scene.ready(),scene.failure());
         Files.writeString(probe,token.toString());try(var channel=java.nio.channels.FileChannel.open(probe,StandardOpenOption.WRITE)){channel.force(true);}
-        try(var channel=java.nio.channels.FileChannel.open(probe.getParent(),StandardOpenOption.READ)){channel.force(true);}
+        DurableFiles.forceDirectory(probe.getParent());
         RecoveryCheckpoint.flush(level.getServer());CaptureCoverage.unrecordedMutation();
         System.out.println("MUTATION_COMMIT_FENCE_FORCED_CRASH_READY");System.out.flush();Runtime.getRuntime().halt(76);
     }

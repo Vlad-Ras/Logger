@@ -474,7 +474,9 @@ public final class CartGuiClientSmoke {
                 reportFrames();
                 String result="CART_GUI_CLIENT_OK: actual history/actions/confirmation/results, performance report, shared action forms, help and journal rendered; 320x240, 640x360, 960x540 widget bounds and overlap checks";
                 java.nio.file.Files.writeString(mc.gameDirectory.toPath().resolve("gui-smoke-result.txt"),result+"\n");
-                com.roften.avilixlogger.AvilixLoggerMod.LOGGER.info(result);finished=true;mc.stop();
+                com.roften.avilixlogger.AvilixLoggerMod.LOGGER.info(result);
+                finished=true;
+                SingleplayerLoggerSmoke.start(mc);
             }
         }catch(Throwable error){
             com.roften.avilixlogger.AvilixLoggerMod.LOGGER.error("CART_GUI_CLIENT_FAILED",error);

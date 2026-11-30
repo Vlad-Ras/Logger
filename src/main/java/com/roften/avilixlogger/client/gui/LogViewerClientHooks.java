@@ -46,7 +46,9 @@ public final class LogViewerClientHooks {
         serverCreateAvailable = false;
         RollbackPreviewRenderer.clear();
         // Inform server that this player supports the GUI payloads.
-        var connection=Minecraft.getInstance().getConnection();
+        var minecraft = Minecraft.getInstance();
+        if (minecraft.getSingleplayerServer() != null) return;
+        var connection=minecraft.getConnection();
         if(connection!=null&&connection.hasChannel(C2SHelloPayload.TYPE))PacketDistributor.sendToServer(new C2SHelloPayload());
     }
 
