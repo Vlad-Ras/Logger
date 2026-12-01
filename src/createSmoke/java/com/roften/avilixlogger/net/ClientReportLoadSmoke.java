@@ -114,7 +114,8 @@ public final class ClientReportLoadSmoke {
         var hashes = new java.util.LinkedHashMap<String,String>();
         for(int i=0;i<512;i++) mods.add(new ClientReportPayloads.Mod("m"+i,"1","", "ab".repeat(32)));
         for(int i=0;i<128;i++){String pack="file/"+i+"x".repeat(100);packs.add(pack);hashes.put(pack,"cd".repeat(32));}
-        var base=ClientReportPayloads.collect(42,mods.stream().map(m->new ClientReportPayloads.Mod(m.id(),m.version())).toList(),packs);
+        var launcher = new ClientLauncherInfo("Avilix", "1.2.3", ClientLauncherInfo.Source.LAUNCH_PROPERTIES);
+        var base=ClientReportPayloads.collect(42,mods.stream().map(m->new ClientReportPayloads.Mod(m.id(),m.version())).toList(),packs,java.util.Map.of(),launcher);
         var parts=ClientReportHashesPayload.split(base,mods,hashes);
         var assembly=new ClientReportHashesPayload.Assembly(base);
         int total=0,maximum=0;
@@ -130,15 +131,28 @@ public final class ClientReportLoadSmoke {
             }
             buf.clear();
             var view=new ClientReportViewPayloads.View(71,"Отчёт сохранён","Fixture",123,List.of(),List.of(),assembly.report());
+            ClientReportViewPayloads.LauncherView.CODEC.encode(buf,new ClientReportViewPayloads.LauncherView(view));
+            int viewBytes = buf.readableBytes();
+            if(!view.equals(ClientReportViewPayloads.LauncherView.CODEC.decode(buf).view()) || buf.isReadable())
+                throw new AssertionError("negotiated enriched view lost launcher or inventory");
+            buf.clear();
             ClientReportViewPayloads.FullView.CODEC.encode(buf,new ClientReportViewPayloads.FullView(view));
-            if(!view.equals(ClientReportViewPayloads.FullView.CODEC.decode(buf).view()))throw new AssertionError("enriched view lost inventory beyond 30 KiB");
+            var oldView = ClientReportViewPayloads.FullView.CODEC.decode(buf).view();
+            if(oldView.report().launcher()!=null || !oldView.report().mods().equals(view.report().mods())
+                    || !oldView.report().packs().equals(view.report().packs()) || buf.isReadable())
+                throw new AssertionError("old admin viewer wire format changed");
             try {
                 var encode=com.roften.avilixlogger.core.ClickHouseLogStorage.class.getDeclaredMethod("encodeClientReport",ClientReportPayloads.Report.class);encode.setAccessible(true);
                 var decode=com.roften.avilixlogger.core.ClickHouseLogStorage.class.getDeclaredMethod("decodeClientReport",String.class);decode.setAccessible(true);
                 String json=(String)encode.invoke(null,assembly.report());
                 var restored=(ClientReportPayloads.Report)decode.invoke(null,json);
                 if(!restored.mods().equals(assembly.report().mods()) || !restored.packs().equals(assembly.report().packs())
-                        || !restored.packHashes().equals(assembly.report().packHashes()))throw new AssertionError("stored enriched report lost data");
+                        || !restored.packHashes().equals(assembly.report().packHashes()) || !launcher.equals(restored.launcher()))
+                    throw new AssertionError("stored enriched report lost data");
+                var legacy = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+                legacy.remove("launcher");
+                if(((ClientReportPayloads.Report)decode.invoke(null,legacy.toString())).launcher()!=null)
+                    throw new AssertionError("old stored report acquired fabricated launcher");
                 System.out.println("CLIENT_REPORT_HASH_STORAGE_CODEC_OK bytes="+json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
             }catch(ReflectiveOperationException failure){throw new AssertionError(failure);}
             final int wireBytes=total;
@@ -146,8 +160,26 @@ public final class ClientReportLoadSmoke {
                 var next=new ClientReportHashesPayload.Assembly(base);parts.forEach(next::accept);
                 if(next.report().mods().size()!=512)throw new AssertionError("hash merge lost inventory");
             });
-            System.out.printf(Locale.ROOT,"CLIENT_REPORT_HASH_WIRE_OK parts=%d maximum_bytes=%d total_hash_bytes=%d view_bytes=%d mods=%d packs=%d%n",parts.size(),maximum,total,buf.writerIndex(),assembly.report().mods().size(),assembly.report().packs().size());
+            System.out.printf(Locale.ROOT,"CLIENT_REPORT_HASH_WIRE_OK parts=%d maximum_bytes=%d total_hash_bytes=%d view_bytes=%d mods=%d packs=%d%n",parts.size(),maximum,total,viewBytes,assembly.report().mods().size(),assembly.report().packs().size());
+            checkLauncherPacket(buf, mods, packs, hashes);
         }finally{buf.release();}
+    }
+
+    private static void checkLauncherPacket(RegistryFriendlyByteBuf buf, List<ClientReportPayloads.Mod> mods,
+                                            List<String> packs, java.util.Map<String, String> hashes) {
+        var launcher = new ClientLauncherInfo("界".repeat(48), "世".repeat(32), ClientLauncherInfo.Source.LAUNCH_PROPERTIES);
+        var report = ClientReportPayloads.collect(42, mods, packs, hashes, launcher);
+        buf.clear();
+        ClientReportPayloads.LauncherReport.CODEC.encode(buf, new ClientReportPayloads.LauncherReport(report));
+        int bytes = buf.readableBytes();
+        if (bytes > 30 * 1024 || !report.truncated()
+                || !report.equals(ClientReportPayloads.LauncherReport.CODEC.decode(buf).report()) || buf.isReadable())
+            throw new AssertionError("launcher report exceeded serverbound budget or lost metadata");
+        buf.clear();
+        ClientReportPayloads.Report.CODEC.encode(buf, report);
+        if (ClientReportPayloads.Report.CODEC.decode(buf).launcher() != null || buf.isReadable())
+            throw new AssertionError("legacy report wire format changed");
+        System.out.println("CLIENT_REPORT_LAUNCHER_WIRE_OK max_fixture_bytes=" + bytes);
     }
 
     private static void checkNetworkSizes(MinecraftServer server) {

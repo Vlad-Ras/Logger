@@ -124,7 +124,7 @@ public record ClientReportHashesPayload(long id, int part, int parts, boolean fa
             var result = base.mods().stream().map(mod -> new ClientReportPayloads.Mod(mod.id(), mod.version(), mod.displayName(),
                     mods.getOrDefault(mod.id(), mod.sha256()))).toList();
             var hashes = new HashMap<>(base.packHashes()); hashes.putAll(packs);
-            return new ClientReportPayloads.Report(base.id(), result, base.packs(), base.truncated(), hashes);
+            return new ClientReportPayloads.Report(base.id(), result, base.packs(), base.truncated(), hashes, base.launcher());
         }
     }
 }

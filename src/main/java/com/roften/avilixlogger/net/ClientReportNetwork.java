@@ -471,7 +471,9 @@ public final class ClientReportNetwork {
 
     private static void sendView(CommandSourceStack source, ClientReportViewPayloads.View view) {
         if (source.getEntity() instanceof ServerPlayer player) {
-            if (player.connection.hasChannel(ClientReportViewPayloads.FullView.TYPE)) {
+            if (player.connection.hasChannel(ClientReportViewPayloads.LauncherView.TYPE)) {
+                PacketDistributor.sendToPlayer(player, new ClientReportViewPayloads.LauncherView(view));
+            } else if (player.connection.hasChannel(ClientReportViewPayloads.FullView.TYPE)) {
                 PacketDistributor.sendToPlayer(player, new ClientReportViewPayloads.FullView(view));
             } else {
                 // Old admin clients retain their original v4 wire budget and explicit truncation.
@@ -815,6 +817,7 @@ public final class ClientReportNetwork {
                 + " · модов " + report.mods().size() + " · ресурс-паков " + report.packs().size()
                 + (report.truncated() ? " · список сокращён по лимиту" : "")
                 + ". Данные сообщены клиентом."));
+        source.sendSystemMessage(Component.literal(ClientLauncherInfo.describe(report.launcher())));
         showList(source, "Моды", report.mods().stream().map(mod -> mod.label() + " · " + mod.version()).toList(), gui);
         showList(source, "Ресурс-паки", report.packs(), gui);
     }

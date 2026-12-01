@@ -1,5 +1,7 @@
 package com.roften.avilixlogger.client.gui;
 
+import com.roften.avilixlogger.net.ClientLauncherInfo;
+
 import com.roften.avilixlogger.net.ClientReportViewPayloads;
 import com.roften.avilixlogger.net.ClientReportViewPayloads.Action;
 import com.roften.avilixlogger.net.ClientReportViewPayloads.View;
@@ -230,6 +232,7 @@ final class ClientReportScreen extends LoggerScreen {
                 json.addProperty("player", current.player());
                 json.addProperty("receivedAt", Instant.ofEpochMilli(current.receivedAt()).toString());
                 json.addProperty("truncated", current.report().truncated());
+                if (current.report().launcher() != null) json.add("launcher", current.report().launcher().toJson());
                 json.add("mods", gson.toJsonTree(current.report().mods().stream().map(mod ->
                         java.util.Map.of("id", mod.id(), "version", mod.version(), "displayName", mod.displayName(), "sha256", mod.sha256())).toList()));
                 json.add("resourcePacks", gson.toJsonTree(current.report().packs()));
@@ -277,6 +280,7 @@ final class ClientReportScreen extends LoggerScreen {
                     content.add(Component.literal("Получен · " + TIME.format(
                             Instant.ofEpochMilli(snapshot.receivedAt()).atZone(ZoneId.systemDefault()))));
                     content.add(Component.literal("Моды · " + report.mods().size() + "    Ресурс-паки · " + report.packs().size()));
+                    content.add(Component.literal(ClientLauncherInfo.describe(report.launcher())));
                     if (report.truncated()) content.add(Component.literal("Список сокращён по лимиту отчёта.").withStyle(ChatFormatting.YELLOW));
                     if (!snapshot.matchedModIds().isEmpty()) {
                         content.add(heading("Совпадения по модам · " + snapshot.matchedModIds().size()));

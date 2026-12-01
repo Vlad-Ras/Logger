@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.roften.avilixlogger.AvilixLoggerMod;
 import com.roften.avilixlogger.LoggerConfig;
+import com.roften.avilixlogger.net.ClientLauncherInfo;
 import com.roften.avilixlogger.net.ClientReportPayloads;
 
 import net.minecraft.core.BlockPos;
@@ -271,6 +272,7 @@ public final class ClickHouseLogStorage implements HealthAwareLogStorage, BatchL
             payload.add("packHashes", hashes);
         }
         payload.addProperty("truncated", report.truncated());
+        if (report.launcher() != null) payload.add("launcher", report.launcher().toJson());
         return payload.toString();
     }
 
@@ -301,7 +303,8 @@ public final class ClickHouseLogStorage implements HealthAwareLogStorage, BatchL
         }
         // Stored/enriched reports are not serverbound packets. Preserve their complete inventory;
         // legacy viewers are limited only when sending the negotiated v4 response.
-        return new ClientReportPayloads.Report(0, mods, packs, json.get("truncated").getAsBoolean(), hashes);
+        return new ClientReportPayloads.Report(0, mods, packs, json.get("truncated").getAsBoolean(), hashes,
+                ClientLauncherInfo.fromJson(json.get("launcher")));
     }
 
     private void ensureSchema() {

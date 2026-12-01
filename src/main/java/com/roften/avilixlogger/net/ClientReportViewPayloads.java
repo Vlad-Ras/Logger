@@ -57,8 +57,8 @@ public final class ClientReportViewPayloads {
             return new View(id, message, "", 0, List.of(), List.of(), null);
         }
 
-        private static void encode(RegistryFriendlyByteBuf buf, View view) { encode(buf, view, false); }
-        private static void encode(RegistryFriendlyByteBuf buf, View view, boolean full) {
+        private static void encode(RegistryFriendlyByteBuf buf, View view) { encode(buf, view, ClientReportPayloads.Report.CODEC); }
+        private static void encode(RegistryFriendlyByteBuf buf, View view, StreamCodec<RegistryFriendlyByteBuf, ClientReportPayloads.Report> codec) {
             buf.writeLong(view.id());
             buf.writeUtf(view.message(), 512);
             buf.writeUtf(view.player(), 16);
@@ -70,11 +70,11 @@ public final class ClientReportViewPayloads {
             buf.writeVarInt(view.matchedModIds().size());
             for (String mod : view.matchedModIds()) buf.writeUtf(mod, 96);
             buf.writeBoolean(view.report() != null);
-            if (view.report() != null) (full ? ClientReportPayloads.Report.VIEW_CODEC : ClientReportPayloads.Report.CODEC).encode(buf, view.report());
+            if (view.report() != null) codec.encode(buf, view.report());
         }
 
-        private static View decode(RegistryFriendlyByteBuf buf) { return decode(buf, false); }
-        private static View decode(RegistryFriendlyByteBuf buf, boolean full) {
+        private static View decode(RegistryFriendlyByteBuf buf) { return decode(buf, ClientReportPayloads.Report.CODEC); }
+        private static View decode(RegistryFriendlyByteBuf buf, StreamCodec<RegistryFriendlyByteBuf, ClientReportPayloads.Report> codec) {
             long id = buf.readLong();
             String message = buf.readUtf(512);
             String player = buf.readUtf(16);
@@ -91,7 +91,7 @@ public final class ClientReportViewPayloads {
             if (modCount < 0 || modCount > 512) throw new IllegalArgumentException("Invalid mod match count");
             var modMatches = new ArrayList<String>(modCount);
             for (int i = 0; i < modCount; i++) modMatches.add(buf.readUtf(96));
-            var report = buf.readBoolean() ? (full ? ClientReportPayloads.Report.VIEW_CODEC : ClientReportPayloads.Report.CODEC).decode(buf) : null;
+            var report = buf.readBoolean() ? codec.decode(buf) : null;
             return new View(id, message, player, receivedAt, commands, matches, report, modMatches);
         }
 
@@ -100,8 +100,16 @@ public final class ClientReportViewPayloads {
     public record FullView(View view) implements CustomPacketPayload {
         public static final Type<FullView> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(AvilixLoggerMod.MOD_ID, "client_report_view_v5"));
         public static final StreamCodec<RegistryFriendlyByteBuf, FullView> CODEC = StreamCodec.of(
-                (buf, value) -> View.encode(buf, value.view(), true), buf -> new FullView(View.decode(buf, true)));
+                (buf, value) -> View.encode(buf, value.view(), ClientReportPayloads.Report.VIEW_CODEC),
+                buf -> new FullView(View.decode(buf, ClientReportPayloads.Report.VIEW_CODEC)));
         @Override public Type<FullView> type() { return TYPE; }
     }
 
+    public record LauncherView(View view) implements CustomPacketPayload {
+        public static final Type<LauncherView> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(AvilixLoggerMod.MOD_ID, "client_report_view_v6"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, LauncherView> CODEC = StreamCodec.of(
+                (buf, value) -> View.encode(buf, value.view(), ClientReportPayloads.Report.LAUNCHER_VIEW_CODEC),
+                buf -> new LauncherView(View.decode(buf, ClientReportPayloads.Report.LAUNCHER_VIEW_CODEC)));
+        @Override public Type<LauncherView> type() { return TYPE; }
+    }
 }

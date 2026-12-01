@@ -30,16 +30,20 @@ final class ClientReportConnectionSmoke {
         @Override public boolean isConnected() { return active; }
     }
     private static final class Listener extends ClientPacketListener {
-        Listener(Minecraft client, Wire wire) {
+        private final boolean acceptsLauncher;
+        Listener(Minecraft client, Wire wire, boolean acceptsLauncher) {
             super(client, wire, new CommonListenerCookie(new GameProfile(UUID.randomUUID(), "ReportFixture"), null,
                     RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY), FeatureFlags.DEFAULT_FLAGS,
                     null, null, null, Map.of(), null, false, Map.of(), ServerLinks.EMPTY, ConnectionType.NEOFORGE));
+            this.acceptsLauncher = acceptsLauncher;
         }
-        @Override public boolean hasChannel(CustomPacketPayload.Type<?> type) { return true; }
+        @Override public boolean hasChannel(CustomPacketPayload.Type<?> type) {
+            return acceptsLauncher || !type.equals(ClientReportPayloads.LauncherReport.TYPE);
+        }
     }
     private record Fixture(Wire wire, List<CustomPacketPayload> sent, IPayloadContext context) {
-        static Fixture create(Minecraft client) {
-            var wire = new Wire(); wire.listener = new Listener(client, wire);
+        static Fixture create(Minecraft client, boolean acceptsLauncher) {
+            var wire = new Wire(); wire.listener = new Listener(client, wire, acceptsLauncher);
             List<CustomPacketPayload> packets = new CopyOnWriteArrayList<>();
             IPayloadContext context = (IPayloadContext) Proxy.newProxyInstance(IPayloadContext.class.getClassLoader(),
                     new Class<?>[]{IPayloadContext.class}, (proxy, method, args) -> switch (method.getName()) {
@@ -52,8 +56,11 @@ final class ClientReportConnectionSmoke {
             return new Fixture(wire, packets, context);
         }
         ClientReportPayloads.Report base() {
-            return sent.stream().filter(ClientReportPayloads.Report.class::isInstance)
-                    .map(ClientReportPayloads.Report.class::cast).findFirst().orElseThrow(() -> new AssertionError("request dropped before player creation"));
+            for (var payload : sent) {
+                if (payload instanceof ClientReportPayloads.LauncherReport report) return report.report();
+                if (payload instanceof ClientReportPayloads.Report report) return report;
+            }
+            throw new AssertionError("request dropped before player creation");
         }
     }
     static void start(Minecraft client) throws Exception {
@@ -61,15 +68,28 @@ final class ClientReportConnectionSmoke {
         inventoryField = LogViewerClientHooks.class.getDeclaredField("modInventory"); inventoryField.setAccessible(true);
         originalInventory = inventoryField.get(null);
         var blocked = new CompletableFuture<List<ClientReportPayloads.Mod>>(); inventoryField.set(null, blocked);
-        abandoned = Fixture.create(client); current = Fixture.create(client);
+        abandoned = Fixture.create(client, false); current = Fixture.create(client, true);
         LogViewerClientHooks.acceptClientReportRequest(new ClientReportPayloads.Request(8001), abandoned.context());
-        LogViewerClientHooks.acceptClientReportRequest(new ClientReportPayloads.Request(8002), current.context());
+        String oldBrand = System.setProperty("minecraft.launcher.brand", "Avilix");
+        String oldVersion = System.setProperty("minecraft.launcher.version", "1.2.3");
+        try {
+            LogViewerClientHooks.acceptClientReportRequest(new ClientReportPayloads.Request(8002), current.context());
+        } finally {
+            restoreProperty("minecraft.launcher.brand", oldBrand);
+            restoreProperty("minecraft.launcher.version", oldVersion);
+        }
         var first = abandoned.base(); var second = current.base();
         if (first.mods().isEmpty() || second.mods().isEmpty() || second.id() != 8002) throw new AssertionError("metadata missing before hashing");
+        var expected = new ClientLauncherInfo("Avilix", "1.2.3", ClientLauncherInfo.Source.LAUNCH_PROPERTIES);
+        if (first.launcher() != null || !expected.equals(second.launcher())) throw new AssertionError("launcher channel negotiation failed");
         if (current.sent().stream().anyMatch(ClientReportHashesPayload.class::isInstance)) throw new AssertionError("hashes completed before fixture release");
         abandoned.wire().active = false;
         blocked.complete(second.mods().stream().map(mod -> new ClientReportPayloads.Mod(mod.id(), mod.version(), mod.displayName(), "ab".repeat(32))).toList());
         System.out.println("CLIENT_REPORT_EARLY_CONNECTION_BASE_OK: real hook replied twice with Minecraft.player=null while hashes were blocked");
+    }
+    private static void restoreProperty(String key, String previous) {
+        if (previous == null) System.clearProperty(key);
+        else System.setProperty(key, previous);
     }
     static void verify() throws Exception {
         try {
@@ -90,7 +110,7 @@ final class ClientReportConnectionSmoke {
     private static long realStarted;
     static void startReal(Minecraft client) throws Exception {
         inventoryField.set(null, null); // cold inventory: exercise the real ModList and real archive providers
-        real = Fixture.create(client); realStarted = System.nanoTime();
+        real = Fixture.create(client, true); realStarted = System.nanoTime();
         LogViewerClientHooks.acceptClientReportRequest(new ClientReportPayloads.Request(8100), real.context());
         if (real.base().mods().isEmpty()) throw new AssertionError("real inventory metadata missing");
         var providers = new java.util.TreeMap<String,Integer>();
@@ -105,6 +125,8 @@ final class ClientReportConnectionSmoke {
         real.sent().stream().filter(ClientReportHashesPayload.class::isInstance).map(ClientReportHashesPayload.class::cast).forEach(assembly::accept);
         if(!assembly.complete()||assembly.failed())throw new AssertionError("real ModList/JarJar hash collection failed or stalled");
         var result=assembly.report();
+        if (!new ClientLauncherInfo("Avilix", "1.2.3", ClientLauncherInfo.Source.LAUNCH_PROPERTIES).equals(result.launcher()))
+            throw new AssertionError("cached launcher was lost on a new report");
         for(var mod : net.neoforged.fml.ModList.get().getMods()) {
             var owner=mod.getOwningFile();if(owner==null||owner.getFile()==null)continue;
             var path=owner.getFile().getFilePath();

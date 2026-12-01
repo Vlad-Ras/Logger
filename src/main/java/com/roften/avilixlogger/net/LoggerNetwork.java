@@ -328,10 +328,15 @@ public final class LoggerNetwork {
                 (payload, ctx) -> ctx.enqueueWork(() -> invokeClientHook("acceptClientReportRequest",
                         new Class<?>[]{ClientReportPayloads.Request.class, IPayloadContext.class}, new Object[]{payload, ctx})));
         audit.playToServer(ClientReportPayloads.Report.TYPE, ClientReportPayloads.Report.CODEC, ClientReportNetwork::receive);
+        audit.playToServer(ClientReportPayloads.LauncherReport.TYPE, ClientReportPayloads.LauncherReport.CODEC,
+                (payload, context) -> ClientReportNetwork.receive(payload.report(), context));
         audit.playToServer(ClientReportHashesPayload.TYPE, ClientReportHashesPayload.CODEC, ClientReportNetwork::receiveHashes);
         audit.playToServer(ClientReportStatusPayloads.Status.TYPE, ClientReportStatusPayloads.Status.CODEC, ClientReportNetwork::receiveStatus);
         audit.playToServer(ClientReportViewPayloads.Query.TYPE, ClientReportViewPayloads.Query.CODEC, ClientReportNetwork::handleView);
         audit.playToClient(ClientReportViewPayloads.FullView.TYPE, ClientReportViewPayloads.FullView.CODEC,
+                (payload, ctx) -> ctx.enqueueWork(() -> invokeClientHook("acceptClientReportView",
+                        new Class<?>[]{ClientReportViewPayloads.View.class}, new Object[]{payload.view()})));
+        audit.playToClient(ClientReportViewPayloads.LauncherView.TYPE, ClientReportViewPayloads.LauncherView.CODEC,
                 (payload, ctx) -> ctx.enqueueWork(() -> invokeClientHook("acceptClientReportView",
                         new Class<?>[]{ClientReportViewPayloads.View.class}, new Object[]{payload.view()})));
         audit.playToClient(ClientReportViewPayloads.View.TYPE, ClientReportViewPayloads.View.CODEC,

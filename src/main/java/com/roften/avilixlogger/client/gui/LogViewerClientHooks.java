@@ -3,6 +3,7 @@ package com.roften.avilixlogger.client.gui;
 import com.roften.avilixlogger.AvilixLoggerMod;
 import com.roften.avilixlogger.net.C2SHelloPayload;
 import com.roften.avilixlogger.net.C2SRequestDetailsPayload;
+import com.roften.avilixlogger.net.ClientLauncherInfo;
 import com.roften.avilixlogger.net.ClientReportPayloads;
 import com.roften.avilixlogger.net.ClientReportStatusPayloads;
 import com.roften.avilixlogger.net.ClientReportViewPayloads;
@@ -64,6 +65,7 @@ public final class LogViewerClientHooks {
                     });
 
     private static java.util.concurrent.CompletableFuture<java.util.List<ClientReportPayloads.Mod>> modInventory;
+    private static ClientLauncherInfo launcherInfo;
 
     public static void acceptClientReportRequest(ClientReportPayloads.Request request, IPayloadContext context) {
         Minecraft minecraft = Minecraft.getInstance();
@@ -79,10 +81,13 @@ public final class LogViewerClientHooks {
 
         var packs = java.util.List.copyOf(minecraft.getResourcePackRepository().getSelectedIds());
         boolean incremental = connection.hasChannel(com.roften.avilixlogger.net.ClientReportHashesPayload.TYPE);
+        boolean sendsLauncher = connection.hasChannel(ClientReportPayloads.LauncherReport.TYPE);
+        if (sendsLauncher && launcherInfo == null) launcherInfo = ClientLauncherDetection.detect(minecraft.gameDirectory.toPath());
         var metadata = java.util.List.copyOf(ModList.get().getMods());
         var base = ClientReportPayloads.collect(request.id(), metadata.stream().map(mod ->
                 new ClientReportPayloads.Mod(mod.getModId(), mod.getVersion().toString(), mod.getDisplayName()))
-                .sorted(java.util.Comparator.comparing(ClientReportPayloads.Mod::id)).toList(), packs);
+                .sorted(java.util.Comparator.comparing(ClientReportPayloads.Mod::id)).toList(), packs,
+                java.util.Map.of(), sendsLauncher ? launcherInfo : null);
         var packDirectory = minecraft.getResourcePackDirectory();
         java.util.function.Consumer<com.roften.avilixlogger.net.ClientReportHashesPayload> sendHashes = payload -> minecraft.execute(() -> {
             if (context.connection().isConnected() && context.connection().getPacketListener() == connection && connection.hasChannel(payload.type())) context.reply(payload);
@@ -110,8 +115,10 @@ public final class LogViewerClientHooks {
                 return modInventory;
             }, () -> ResourcePackHashes.collect(packDirectory, packs), REPORT_WORKER,
                     report -> minecraft.execute(() -> {
-                        if (context.connection().isConnected() && context.connection().getPacketListener() == connection && connection.hasChannel(ClientReportPayloads.Report.TYPE))
-                            context.reply(report);
+                        if (context.connection().isConnected() && context.connection().getPacketListener() == connection
+                                && connection.hasChannel(ClientReportPayloads.Report.TYPE)) {
+                            context.reply(sendsLauncher ? new ClientReportPayloads.LauncherReport(report) : report);
+                        }
                     }), sendHashes).whenComplete((ignored, failure) -> { if (failure != null) failed.accept(failure); });
         } catch (java.util.concurrent.RejectedExecutionException failure) {
             failed.accept(failure);

@@ -1,13 +1,29 @@
 package com.roften.avilixlogger.client.gui;
 
 import com.roften.avilixlogger.net.*;
+import com.roften.avilixlogger.net.ClientLauncherInfo.Source;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 
 public final class ClientReportCollectionTest {
     public static void run() {
         var mods = List.of(new ClientReportPayloads.Mod("fixture", "1", "Fixture"));
-        var base = ClientReportPayloads.collect(41, mods, List.of("file/test.zip"));
+        var launcher = ClientLauncherDetection.declared(" Avilix ", "1.2.3-beta+4");
+        check(launcher.equals(new ClientLauncherInfo("Avilix", "1.2.3-beta+4", Source.LAUNCH_PROPERTIES)),
+                "launcher properties changed");
+        var avilixProfile = Path.of("profiles", "avilix", "game data", "s4");
+        check(ClientLauncherDetection.infer("javaw.exe", avilixProfile).source() == Source.GAME_DIRECTORY,
+                "Avilix profile was not recognized");
+        check(ClientLauncherDetection.infer("prismlauncher.exe", avilixProfile)
+                .equals(new ClientLauncherInfo("Prism Launcher", "", Source.PARENT_PROCESS)),
+                "recognized process did not take priority over directory");
+        check(ClientLauncherDetection.infer("java", Path.of("ordinary-profile")).equals(ClientLauncherInfo.UNKNOWN),
+                "ordinary profile was identified without evidence");
+        check(ClientLauncherDetection.declared("C:\\Users\\Local", "ignored").equals(ClientLauncherInfo.UNKNOWN)
+                        && ClientLauncherDetection.declared("Avilix", "secret\nvalue").version().isEmpty(),
+                "launcher labels admitted paths or controls");
+        var base = ClientReportPayloads.collect(41, mods, List.of("file/test.zip"), Map.of(), launcher);
         var pending = new CompletableFuture<List<ClientReportPayloads.Mod>>();
         var work = new ArrayDeque<Runnable>();
         var reports = new ArrayList<ClientReportPayloads.Report>();
@@ -23,6 +39,7 @@ public final class ClientReportCollectionTest {
         hashes.forEach(assembly::accept);
         check(assembly.report().mods().getFirst().sha256().equals("ab".repeat(32))
                 && assembly.report().packHashes().size() == 1, "supplement lost hashes");
+        check(launcher.equals(assembly.report().launcher()), "supplement lost launcher information");
 
         reports.clear(); hashes.clear();
         var failed = ClientReportCollection.start(base, true,
@@ -35,7 +52,7 @@ public final class ClientReportCollectionTest {
         var legacy = ClientReportCollection.start(base, false, () -> legacyPending, Map::of, work::add, reports::add, hashes::add);
         check(reports.isEmpty(), "legacy server received unsupported staged report");
         legacyPending.complete(mods); work.remove().run(); legacy.join();
-        check(reports.size() == 1, "legacy fallback failed");
+        check(reports.size() == 1 && launcher.equals(reports.getFirst().launcher()), "non-incremental collection lost launcher information");
 
         var manyMods = new ArrayList<ClientReportPayloads.Mod>(); var manyPacks = new ArrayList<String>();
         var packHashes = new LinkedHashMap<String, String>();

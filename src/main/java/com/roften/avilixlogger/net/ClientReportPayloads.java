@@ -30,10 +30,16 @@ public final class ClientReportPayloads {
     }
 
     public static Report collect(long id, List<Mod> mods, Iterable<String> packs, Map<String, String> packHashes) {
+        return collect(id, mods, packs, packHashes, null);
+    }
+
+    public static Report collect(long id, List<Mod> mods, Iterable<String> packs, Map<String, String> packHashes,
+                                 ClientLauncherInfo launcher) {
         List<Mod> includedMods = new ArrayList<>();
         List<String> includedPacks = new ArrayList<>();
         var includedHashes = new LinkedHashMap<String, String>();
-        int remaining = MAX_WIRE_BYTES - HEADER_BYTES;
+        int launcherBytes = launcher == null ? 0 : 2 + fieldBytes(launcher.name()) + fieldBytes(launcher.version());
+        int remaining = MAX_WIRE_BYTES - HEADER_BYTES - launcherBytes;
         boolean truncated = false;
         for (String pack : packs) {
             String name = cleanPackId(pack);
@@ -57,7 +63,7 @@ public final class ClientReportPayloads {
             includedMods.add(mod);
             remaining -= size;
         }
-        return new Report(id, includedMods, includedPacks, truncated, includedHashes);
+        return new Report(id, includedMods, includedPacks, truncated, includedHashes, launcher);
     }
 
     private static int fieldBytes(String value) {
@@ -101,22 +107,31 @@ public final class ClientReportPayloads {
         }
     }
 
+    public record LauncherReport(Report report) implements CustomPacketPayload {
+        public static final Type<LauncherReport> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(AvilixLoggerMod.MOD_ID, "client_report_v5"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, LauncherReport> CODEC = StreamCodec.of(
+                (buf, value) -> Report.LAUNCHER_CODEC.encode(buf, value.report()),
+                buf -> new LauncherReport(Report.LAUNCHER_CODEC.decode(buf)));
+
+        @Override public Type<LauncherReport> type() { return TYPE; }
+    }
+
     public record Report(long id, List<Mod> mods, List<String> packs, boolean truncated,
-                         Map<String, String> packHashes) implements CustomPacketPayload {
+                         Map<String, String> packHashes, ClientLauncherInfo launcher) implements CustomPacketPayload {
         public static final Type<Report> TYPE = new Type<>(
                 ResourceLocation.fromNamespaceAndPath(AvilixLoggerMod.MOD_ID, "client_report_v4"));
-        public static final StreamCodec<RegistryFriendlyByteBuf, Report> CODEC = StreamCodec.of(
-                Report::encode, Report::decode);
-        // Only the negotiated server-to-client v5 view may carry the enriched inventory.
-        // The original serverbound report still has its strict 30 KiB cap.
-        public static final StreamCodec<RegistryFriendlyByteBuf, Report> VIEW_CODEC = StreamCodec.of(
-                (buf, report) -> {
-                    int start = buf.writerIndex(); encode(buf, report);
-                    if (buf.writerIndex() - start > 128 * 1024) throw new IllegalArgumentException("Report view exceeds limit");
-                }, buf -> decode(buf, 128 * 1024));
+        public static final StreamCodec<RegistryFriendlyByteBuf, Report> CODEC = codec(MAX_WIRE_BYTES, false);
+        public static final StreamCodec<RegistryFriendlyByteBuf, Report> VIEW_CODEC = codec(128 * 1024, false);
+        static final StreamCodec<RegistryFriendlyByteBuf, Report> LAUNCHER_CODEC = codec(MAX_WIRE_BYTES, true);
+        static final StreamCodec<RegistryFriendlyByteBuf, Report> LAUNCHER_VIEW_CODEC = codec(128 * 1024, true);
 
         public Report(long id, List<Mod> mods, List<String> packs, boolean truncated) {
             this(id, mods, packs, truncated, Map.of());
+        }
+
+        public Report(long id, List<Mod> mods, List<String> packs, boolean truncated, Map<String, String> packHashes) {
+            this(id, mods, packs, truncated, packHashes, null);
         }
 
         public Report {
@@ -135,11 +150,28 @@ public final class ClientReportPayloads {
         }
 
         public Report withTruncation(boolean wasTruncated) {
-            return wasTruncated && !truncated ? new Report(id, mods, packs, true, packHashes) : this;
+            return wasTruncated && !truncated ? new Report(id, mods, packs, true, packHashes, launcher) : this;
         }
 
         @Override
         public Type<Report> type() { return TYPE; }
+
+        private static StreamCodec<RegistryFriendlyByteBuf, Report> codec(int maximum, boolean includeLauncher) {
+            return StreamCodec.of((buf, report) -> {
+                int start = buf.writerIndex();
+                if (includeLauncher) ClientLauncherInfo.encode(buf, report.launcher());
+                encode(buf, report);
+                if (buf.writerIndex() - start > maximum) {
+                    throw new IllegalArgumentException("Client report exceeds the wire limit");
+                }
+            }, buf -> {
+                if (buf.readableBytes() > maximum) {
+                    throw new IllegalArgumentException("Client report exceeds the wire limit");
+                }
+                var launcher = includeLauncher ? ClientLauncherInfo.decode(buf) : null;
+                return decode(buf, launcher);
+            });
+        }
 
         private static void encode(RegistryFriendlyByteBuf buf, Report report) {
             buf.writeLong(report.id());
@@ -158,11 +190,7 @@ public final class ClientReportPayloads {
             }
         }
 
-        private static Report decode(RegistryFriendlyByteBuf buf) { return decode(buf, MAX_WIRE_BYTES); }
-        private static Report decode(RegistryFriendlyByteBuf buf, int maximum) {
-            if (buf.readableBytes() > maximum) {
-                throw new IllegalArgumentException("Client report exceeds the wire limit");
-            }
+        private static Report decode(RegistryFriendlyByteBuf buf, ClientLauncherInfo launcher) {
             long id = buf.readLong();
             boolean truncated = buf.readBoolean();
             int modCount = checkCount(buf.readVarInt(), MAX_MODS);
@@ -182,7 +210,7 @@ public final class ClientReportPayloads {
                 String hash = readHash(buf);
                 if (!hash.isEmpty()) hashes.put(pack, hash);
             }
-            return new Report(id, mods, packs, truncated, hashes);
+            return new Report(id, mods, packs, truncated, hashes, launcher);
         }
     }
 

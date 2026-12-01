@@ -297,7 +297,9 @@ public final class CartGuiClientSmoke {
                     var report = com.roften.avilixlogger.net.ClientReportPayloads.collect(10,
                             List.of(new com.roften.avilixlogger.net.ClientReportPayloads.Mod("create", "6.0", "Create", modHash),
                                     new com.roften.avilixlogger.net.ClientReportPayloads.Mod("ae2", "1", "Applied Energistics 2")),
-                            List.of(pack, otherPack), java.util.Map.of(pack, packHash));
+                            List.of(pack, otherPack), java.util.Map.of(pack, packHash),
+                            new com.roften.avilixlogger.net.ClientLauncherInfo("Avilix", "1.2.3",
+                                    com.roften.avilixlogger.net.ClientLauncherInfo.Source.LAUNCH_PROPERTIES));
                     var searchField = type.getDeclaredField("inventorySearch");
                     searchField.setAccessible(true);
                     var search = (net.minecraft.client.gui.components.EditBox) searchField.get(screen);
@@ -341,6 +343,9 @@ public final class CartGuiClientSmoke {
                     clickLabel(screen, "Копировать вкладку");
                     check(mc.keyboardHandler.getClipboard().contains("/home"), "commands tab did not show its journal rows");
                     clickLabel(screen, "Сводка");
+                    clickLabel(screen, "Копировать вкладку");
+                    check(mc.keyboardHandler.getClipboard().contains("Лаунчер · Avilix 1.2.3 (по параметрам запуска)"),
+                            "report summary missed launcher name, version or source");
                     clickLabel(screen, "Сохранить JSON");
                 }
                 else if (stage == 17) {
@@ -466,9 +471,13 @@ public final class CartGuiClientSmoke {
                             && reportJson.getAsJsonArray("mods").get(0).getAsJsonObject().get("displayName").getAsString().equals("Create")
                             && reportJson.getAsJsonArray("serverCommands").get(0).getAsString().equals("/home")
                             && reportJson.getAsJsonArray("matchedResourcePacks").size() == 1
+                            && reportJson.getAsJsonObject("launcher").get("name").getAsString().equals("Avilix")
+                            && reportJson.getAsJsonObject("launcher").get("version").getAsString().equals("1.2.3")
+                            && reportJson.getAsJsonObject("launcher").get("source").getAsString().equals("LAUNCH_PROPERTIES")
                             && reportJson.getAsJsonObject("resourcePackHashes").get("file/Xray_Ultimate-v1.21.zip")
                                     .getAsString().equals("cd".repeat(32)), "report JSON missing sections");
                     java.nio.file.Files.delete(file);
+                    System.out.println("CLIENT_REPORT_LAUNCHER_GUI_OK: visible summary, copy and JSON export");
                 }
                 for(var name:FILES)check(new java.io.File(new java.io.File(mc.gameDirectory,"screenshots"),name).isFile(),"missing screenshot "+name);
                 reportFrames();
