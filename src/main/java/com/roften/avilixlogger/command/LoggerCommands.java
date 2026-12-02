@@ -203,6 +203,8 @@ public final class LoggerCommands {
                             .executes(ctx -> recoveryDetails(ctx.getSource(),1))
                             .then(argument("page",IntegerArgumentType.integer(1,100000))
                                     .executes(ctx -> recoveryDetails(ctx.getSource(),IntegerArgumentType.getInteger(ctx,"page")))))
+                    .then(literal("all-sources").then(argument("plan", StringArgumentType.word())
+                            .executes(ctx -> replayAllSources(ctx.getSource(), StringArgumentType.getString(ctx, "plan")))))
                     .then(argument("args", StringArgumentType.greedyString())
                             .executes(ctx -> rollbackFromFlags(ctx, StringArgumentType.getString(ctx, "args"), true))))
 
@@ -1942,6 +1944,13 @@ public final class LoggerCommands {
                 ctx.getSource().sendFailure(Component.literal("Нет активного предпросмотра или он истёк. Сначала создайте новый план без --confirm."));
                 return 0;
             }
+            if (replay) {
+                String blocked = RollbackCoordinator.replayConfirmationBlock(plan);
+                if (blocked != null) {
+                    ctx.getSource().sendFailure(Component.literal(blocked));
+                    return 0;
+                }
+            }
 
             // Consume before applying so a repeated command cannot execute the same plan twice.
             RollbackPlanManager.clear(sp.getUUID());
@@ -2005,9 +2014,6 @@ public final class LoggerCommands {
             return 0;
         }
 
-        RollbackPlanManager.clear(sp.getUUID());
-        RollbackCoordinator.cancelPreparation(sp.getUUID());
-        clearRollbackPreview(sp);
         String actor = f.actor != null && !f.actor.isBlank() ? f.actor : null;
         for (RollbackPlanManager.Scope scope : scopes) {
             ServerLevel level = resolveLevelForDim(ctx.getSource(), scope.dimension());
@@ -2017,14 +2023,39 @@ public final class LoggerCommands {
             }
         }
 
+        return prepareRollbackPreview(ctx.getSource(), sp, targetTs, cutoffTs, actor, f.types, scopes, replay);
+    }
+
+    private static int replayAllSources(CommandSourceStack src, String planId) {
+        if (!(src.getEntity() instanceof ServerPlayer player)) return 0;
+        var previous = RollbackPlanManager.getValid(player.getUUID());
+        if (previous == null || !previous.replay() || !previous.id().equals(planId)) {
+            src.sendFailure(Component.literal("Предпросмотр с этим ID больше недоступен. Создайте новый план восстановления."));
+            return 0;
+        }
+        if (previous.actor() == null && previous.types() == null) {
+            src.sendFailure(Component.literal("В этом плане уже учтены все источники и типы событий."));
+            return 0;
+        }
+        if (RollbackCoordinator.hasActiveRollback()) {
+            src.sendFailure(Component.literal("Дождитесь завершения текущей операции перед повторным предпросмотром."));
+            return 0;
+        }
+        return prepareRollbackPreview(src, player, previous.targetTs(), previous.cutoffTs(), null, null, previous.scopes(), true);
+    }
+
+    private static int prepareRollbackPreview(CommandSourceStack src, ServerPlayer sp, long targetTs, long cutoffTs,
+                                              String actor, EnumSet<ActionType> types, List<RollbackPlanManager.Scope> scopes,
+                                              boolean replay) {
+        RollbackCoordinator.cancelPreparation(sp.getUUID());
+        clearRollbackPreview(sp);
         RollbackPlanManager.Plan plan = RollbackPlanManager.save(
-                sp.getUUID(), targetTs, cutoffTs, actor, f.types, scopes, replay);
+                sp.getUUID(), targetTs, cutoffTs, actor, types, scopes, replay);
         if (plan == null) {
-            ctx.getSource().sendFailure(Component.literal("Не удалось сохранить план отката."));
+            src.sendFailure(Component.literal("Не удалось сохранить план отката."));
             return 0;
         }
 
-        CommandSourceStack src = ctx.getSource();
         src.sendSystemMessage(Component.literal("Считаю точный предпросмотр в ClickHouse вне серверного тика…")
                 .withStyle(ChatFormatting.YELLOW));
         RollbackCoordinator.preparePreview(src.getServer(), sp.getUUID(), plan,
@@ -2163,22 +2194,35 @@ public final class LoggerCommands {
             src.sendSystemMessage(Component.literal("[ПРИЧИНЫ ПО ОБЪЕКТАМ: "+report.preparationIssues.size()+"]").withStyle(style->style.withColor(ChatFormatting.AQUA)
                     .withClickEvent(new net.minecraft.network.chat.ClickEvent(net.minecraft.network.chat.ClickEvent.Action.RUN_COMMAND,"/log replay details"))));
         }
-        if (plan.replay() && report.skipped>0) src.sendSystemMessage(Component.literal(
-                "В истории есть неподдержанные/неполные данные. План не будет применён частично: уточните область, период или восстановите связанные объекты отдельно.")
-                .withStyle(ChatFormatting.YELLOW));
         long ttlSeconds = Math.max(1L, (plan.expiresAt() - System.currentTimeMillis()) / 1000L);
         src.sendSystemMessage(Component.literal("План действует " + ttlSeconds + " сек. Параметры и позиция уже зафиксированы.")
                 .withStyle(ChatFormatting.DARK_GRAY));
 
         String command = plan.replay() ? "/log replay" : "/log rollback";
-        MutableComponent confirm = Component.literal(plan.replay() ? "[ПОДТВЕРДИТЬ ВОСПРОИЗВЕДЕНИЕ]" : "[ПОДТВЕРДИТЬ ОТКАТ]").withStyle(style -> style
-                .withColor(ChatFormatting.GREEN)
-                .withClickEvent(new net.minecraft.network.chat.ClickEvent(
-                        net.minecraft.network.chat.ClickEvent.Action.RUN_COMMAND, command + " --confirm")));
         MutableComponent cancel = Component.literal("  [ОТМЕНИТЬ]").withStyle(style -> style
                 .withColor(ChatFormatting.RED)
                 .withClickEvent(new net.minecraft.network.chat.ClickEvent(
                         net.minecraft.network.chat.ClickEvent.Action.RUN_COMMAND, command + " --cancel")));
+        if (plan.replay() && !report.livePreviewVerified) {
+            int filtered = report.skippedReasons.getOrDefault("replay_filtered_chain", 0)
+                    + report.skippedReasons.getOrDefault("replay_filtered_entity_chain", 0);
+            if (filtered > 0) {
+                src.sendSystemMessage(Component.literal("Фильтры исключили события из связанных цепочек. Проверьте новый план для того же периода и области со всеми источниками и типами.")
+                        .withStyle(ChatFormatting.YELLOW));
+                src.sendSystemMessage(Component.literal("[ПОВТОРИТЬ ПРЕДПРОСМОТР БЕЗ ФИЛЬТРОВ]").withStyle(style -> style
+                        .withColor(ChatFormatting.AQUA).withClickEvent(new net.minecraft.network.chat.ClickEvent(
+                                net.minecraft.network.chat.ClickEvent.Action.RUN_COMMAND, "/log replay all-sources " + plan.id()))));
+            } else {
+                src.sendSystemMessage(Component.literal("План заблокирован. Откройте причины по объектам и уточните область, период или связанные операции.")
+                        .withStyle(ChatFormatting.YELLOW));
+            }
+            src.sendSystemMessage(cancel);
+            return;
+        }
+        MutableComponent confirm = Component.literal(plan.replay() ? "[ПОДТВЕРДИТЬ ВОСПРОИЗВЕДЕНИЕ]" : "[ПОДТВЕРДИТЬ ОТКАТ]").withStyle(style -> style
+                .withColor(ChatFormatting.GREEN)
+                .withClickEvent(new net.minecraft.network.chat.ClickEvent(
+                        net.minecraft.network.chat.ClickEvent.Action.RUN_COMMAND, command + " --confirm")));
         src.sendSystemMessage(confirm.append(cancel));
     }
 

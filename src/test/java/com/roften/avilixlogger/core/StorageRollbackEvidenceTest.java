@@ -55,6 +55,26 @@ final class StorageRollbackEvidenceTest {
             var filtered = RollbackEngine.prepareBlockReplay(fixture(List.of(first, outsider)), plan, scope, () -> false);
             check(filtered.blocks().isEmpty() && filtered.preparationSkips().containsKey("replay_filtered_chain"),
                     "replay hid another actor's mutation");
+            check(filtered.preparationIssues().getFirst().recordId() == outsider.id, "replay diagnostics did not identify excluded event");
+            var removal = first.copyForQueue();
+            removal.id = second.id;
+            removal.type = ActionType.BLOCK_BREAK;
+            removal.blockBefore = first.blockAfter;
+            removal.blockAfter = first.blockBefore;
+            var placementOnly = RollbackPlanManager.save(owner, plan.targetTs(), plan.cutoffTs(), null,
+                    EnumSet.of(ActionType.BLOCK_PLACE), plan.scopes(), true);
+            var filteredByType = RollbackEngine.prepareBlockReplay(fixture(List.of(first, removal)), placementOnly, scope, () -> false);
+            check(filteredByType.blocks().isEmpty() && filteredByType.preparationSkips().get("replay_filtered_chain") == 1
+                    && filteredByType.preparationIssues().getFirst().recordId() == removal.id,
+                    "type filter hid a linked removal");
+            var allSources = RollbackPlanManager.save(owner, plan.targetTs(), plan.cutoffTs(), null, null, plan.scopes(), true);
+            var retried = RollbackEngine.prepareBlockReplay(fixture(List.of(first, outsider)), allSources, scope, () -> false);
+            check(retried.preparationSkips().isEmpty() && retried.blocks().size() == 1
+                    && retried.blocks().getFirst().stateTag().getString("Name").equals("minecraft:dirt"),
+                    "preview without filters did not restore the full chain");
+            var unfilteredGap = RollbackEngine.prepareBlockReplay(fixture(List.of(first, gap)), allSources, scope, () -> false);
+            check(unfilteredGap.blocks().isEmpty() && unfilteredGap.preparationSkips().get("replay_history_gap") == 1,
+                    "preview without filters ignored a real gap");
             var chest = first.copyForQueue(); chest.blockAfter = "{Name:'minecraft:chest'}";
             chest.beAfter = "{id:'minecraft:chest',x:0,y:0,z:0,Items:[]}";
             var full = RollbackEngine.prepareBlockReplay(fixture(List.of(chest)), plan, scope, () -> false);

@@ -214,6 +214,7 @@ public final class RollbackEngine {
     }
 
     private record ReplayReceiptKey(BlockPos pos, long ts, String source, UUID actor) {}
+    private record ReplayRejection(String reason, long recordId) {}
 
     private record ReplayChain(java.util.ArrayList<ReplayCheckpoint> checkpoints, ActionType type) {
         ReplayCheckpoint first() { return checkpoints.getFirst(); }
@@ -241,10 +242,10 @@ public final class RollbackEngine {
         var entityBuilder=new EntityReplayPlan();
         var playerTransfers=new java.util.ArrayList<PlayerBlockTransfer.Proof>();
         var chains = new java.util.LinkedHashMap<BlockPos, ReplayChain>();
-        var rejected = new java.util.HashMap<BlockPos, String>();
+        var rejected = new java.util.HashMap<BlockPos, ReplayRejection>();
         var evidenceRecords=new java.util.HashMap<BlockPos,Long>();
         var selected = new java.util.HashSet<BlockPos>();
-        var receipts = new java.util.HashSet<ReplayReceiptKey>();
+        var receipts = new java.util.HashMap<ReplayReceiptKey, Long>();
         var fullContainerSnapshots = new java.util.HashSet<ReplayReceiptKey>();
         var skips = new java.util.HashMap<String, Integer>();
         var seenIds = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
@@ -278,7 +279,7 @@ public final class RollbackEngine {
                         && row.beBefore == null && row.containerSlotsBefore == null) {
                     // Slot receipts from a menu action are emitted before its full NBT checkpoint.
                     // Pair by exact action identity after paging, never treat the delta as full NBT.
-                    if (receipts.add(receiptKey)) retained += 160;
+                    if (receipts.putIfAbsent(receiptKey, row.id) == null) retained += 184;
                     if (retained > limit) throw new IllegalStateException("Доказательства контейнеров превышают лимит памяти.");
                     continue;
                 }
@@ -292,7 +293,7 @@ public final class RollbackEngine {
                         : CreateContraptionKind.fromSource(row.source) != CreateContraptionKind.UNKNOWN ? "replay_linked_create"
                         : existing != null && !sameHistoryCheckpoint(existing.last(), before) ? "replay_history_gap" : null;
                 if (reason != null) {
-                    rejected.put(pos, reason);
+                    rejected.put(pos, new ReplayRejection(reason, row.id));
                     if (chains.remove(pos) != null) retained -= replayWeight(existing);
                     retained += 160; // Keep rejected coordinates bounded as well.
                 } else {
@@ -323,10 +324,11 @@ public final class RollbackEngine {
             query.cursorTs = last.ts;
         }
         if (cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException();
-        for (var receipt : receipts) {
-            if (!fullContainerSnapshots.contains(receipt)) {
-                rejected.put(receipt.pos(), "replay_unpaired_container_delta");
-                chains.remove(receipt.pos());
+        for (var receipt : receipts.entrySet()) {
+            var key = receipt.getKey();
+            if (!fullContainerSnapshots.contains(key)) {
+                rejected.putIfAbsent(key.pos(), new ReplayRejection("replay_unpaired_container_delta", receipt.getValue()));
+                chains.remove(key.pos());
             }
         }
         var blocks = new java.util.ArrayList<PreparedBlockSnapshot>();
@@ -342,13 +344,17 @@ public final class RollbackEngine {
                     blocks.getLast().beBeforeSnbt(), blocks.getLast().containerSlotsBeforeSnbt());
             if (retained > limit) throw new IllegalStateException("Разобранный план восстановления превышает лимит памяти.");
         }
-        rejected.forEach((pos, reason) -> { if (selected.contains(pos)) skips.merge(reason, 1, Integer::sum); });
+        rejected.forEach((pos, rejection) -> { if (selected.contains(pos)) skips.merge(rejection.reason(), 1, Integer::sum); });
         blocks.sort(java.util.Comparator.comparingInt((PreparedBlockSnapshot block) -> block.pos().getX() >> 4)
                 .thenComparingInt(block -> block.pos().getZ() >> 4).thenComparingInt(block -> block.pos().getY()));
         var entities=entityBuilder.finish();
         var issues=new java.util.ArrayList<>(entityBuilder.issues());
         for(var issue:issues)if(!issue.conditional())skips.merge(issue.reason(),1,Integer::sum);
-        rejected.forEach((pos,reason)->{if(selected.contains(pos))issues.add(new EntityReplayPlan.Issue(scope.dimension(),pos,null,evidenceRecords.getOrDefault(pos,0L),reason));});
+        rejected.forEach((pos, rejection) -> {
+            if (selected.contains(pos)) {
+                issues.add(new EntityReplayPlan.Issue(scope.dimension(), pos, null, rejection.recordId(), rejection.reason()));
+            }
+        });
         retained+=issues.size()*192L+evidenceRecords.size()*64L;
         if(retained+entityBuilder.estimatedBytes()>limit)throw new IllegalStateException("План с диагностикой превышает лимит памяти");
         var transfers=playerTransfers.stream().map(proof->proof.cutoff(evidenceRecords.getOrDefault(proof.pos(),proof.event()))).toList();

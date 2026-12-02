@@ -56,6 +56,20 @@ public final class RollbackCoordinator {
         return new IssuePage(total,List.copyOf(rows));
     }
 
+    /** A replay must reach a successful live preview before it can enter the apply queue. */
+    public static String replayConfirmationBlock(RollbackPlanManager.Plan plan) {
+        var cached = cachedPreview;
+        if (cached == null || cached.plan() != plan) {
+            return "Предпросмотр восстановления ещё не готов или уже недоступен. Дождитесь результата или создайте его заново.";
+        }
+        for (var scope : cached.scopes()) {
+            if (!scope.rollback().preparationSkips().isEmpty()) {
+                return "План восстановления заблокирован. Откройте причины по объектам и уточните предпросмотр.";
+            }
+        }
+        return null;
+    }
+
     private RollbackCoordinator() {}
 
     public static void preparePreview(MinecraftServer server, UUID playerId, RollbackPlanManager.Plan plan,
@@ -79,6 +93,13 @@ public final class RollbackCoordinator {
         if (active != null || CartAuditContext.rollbackActive) {
             onError.accept("Другой откат уже изменяет мир. Дождитесь его завершения.");
             return;
+        }
+        if (plan != null && plan.replay()) {
+            String blocked = replayConfirmationBlock(plan);
+            if (blocked != null) {
+                onError.accept(blocked);
+                return;
+            }
         }
         CachedPreview cached = cachedPreview;
         if (cached != null && cached.plan() == plan) {
