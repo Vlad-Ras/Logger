@@ -209,18 +209,27 @@ public final class ClickHouseLogStorage implements HealthAwareLogStorage, BatchL
     }
 
     String clientReportTable() {
-        return quoteIdent(database) + "." + quoteIdent(tablePrefix + "_client_reports");
+        return quoteIdent(database) + "." + quoteIdent(tablePrefix + "_client_reports_latest");
     }
 
     private void ensureClientReportSchema() throws IOException {
         if (clientReportSchemaReady) return;
         synchronized (clientReportSchemaLock) {
             if (clientReportSchemaReady) return;
-            execute("CREATE TABLE IF NOT EXISTS " + clientReportTable() + " ("
+            String latest = clientReportTable();
+            execute("CREATE TABLE IF NOT EXISTS " + latest + " ("
                     + "player_uuid UUID, player_name String, received_ms UInt64, payload String) "
-                    + "ENGINE = ReplacingMergeTree ORDER BY (player_uuid, received_ms) "
-                    + "TTL toDateTime(intDiv(received_ms + 999, 1000), 'UTC') + INTERVAL 24 HOUR "
-                    + "SETTINGS merge_with_ttl_timeout = 300", timeoutSec());
+                    + "ENGINE = ReplacingMergeTree(received_ms) ORDER BY player_uuid", timeoutSec());
+            String legacy = quoteIdent(database) + "." + quoteIdent(tablePrefix + "_client_reports");
+            if (execute("EXISTS TABLE " + legacy + " FORMAT TabSeparated", timeoutSec()).strip().equals("1")) {
+                // Recover the latest row still on disk for each player, including after a partial migration.
+                // New-format rows take precedence and keep the import idempotent on restart.
+                execute("INSERT INTO " + latest + " (player_uuid, player_name, received_ms, payload) "
+                        + "SELECT player_uuid, tupleElement(snapshot, 1), latest_ms, tupleElement(snapshot, 2) "
+                        + "FROM (SELECT player_uuid, argMax(tuple(player_name, payload), received_ms) AS snapshot, "
+                        + "max(received_ms) AS latest_ms FROM " + legacy
+                        + " WHERE player_uuid NOT IN (SELECT player_uuid FROM " + latest + ") GROUP BY player_uuid)", timeoutSec());
+            }
             clientReportSchemaReady = true;
         }
     }
@@ -237,14 +246,14 @@ public final class ClickHouseLogStorage implements HealthAwareLogStorage, BatchL
                 + " SETTINGS async_insert=0 FORMAT JSONEachRow\n" + row + "\n", timeoutSec());
     }
 
-    /** Expired rows are never returned, even before ClickHouse physically merges them away. */
+    /** The last confirmed report remains available while the player is offline. */
     public ClientReport findClientReport(UUID player, String nickname) throws IOException {
         ensureClientReportSchema();
         String match = player != null ? "player_uuid = toUUID(" + sqlString(player.toString()) + ")"
                 : "lowerUTF8(player_name) = " + sqlString(nickname.toLowerCase(Locale.ROOT));
         String response = execute("SELECT player_name, received_ms, payload FROM " + clientReportTable()
-                + " WHERE " + match + " AND received_ms > toUnixTimestamp64Milli(now64(3) - INTERVAL 24 HOUR)"
-                + " ORDER BY received_ms DESC LIMIT 1 FORMAT JSONEachRow", timeoutSec());
+                + " FINAL WHERE " + match + " ORDER BY received_ms DESC LIMIT 1"
+                + " SETTINGS optimize_move_to_prewhere_if_final = 0 FORMAT JSONEachRow", timeoutSec());
         if (response.isBlank()) return null;
         JsonObject row = JsonParser.parseString(response).getAsJsonObject();
         return new ClientReport(getString(row, "player_name"), Instant.ofEpochMilli(getRequiredLong(row, "received_ms")),
@@ -665,12 +674,20 @@ public final class ClickHouseLogStorage implements HealthAwareLogStorage, BatchL
             }
             if (!running) return;
 
+            boolean reportsReady = true;
+            try {
+                // Copy old reports during storage startup, while the old table may still have the rows.
+                if (LoggerConfig.VALUES.clientAuditEnabled.get()) ensureClientReportSchema();
+            } catch (IOException | RuntimeException e) {
+                reportsReady = false;
+                AvilixLoggerMod.LOGGER.warn("[AvilixLogger] ClickHouse client report migration will retry: {}", rootMessage(e));
+            }
             try {
                 // Native TTL cleanup is asynchronous inside ClickHouse. A timeout here must not
                 // mark normal inserts/queries unhealthy: ClickHouse can still be fully usable.
                 ensureRetentionPolicies();
                 AvilixLoggerMod.LOGGER.info("[AvilixLogger] ClickHouse TTL policies synchronized.");
-                waitMs = successIntervalMs;
+                waitMs = reportsReady ? successIntervalMs : retryIntervalMs;
             } catch (Throwable e) {
                 AvilixLoggerMod.LOGGER.warn(
                         "[AvilixLogger] ClickHouse TTL synchronization timed out/failed; logging remains active and TTL will retry in 5 minutes: {}",

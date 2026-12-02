@@ -88,7 +88,7 @@ final class ClientReportScreen extends LoggerScreen {
         acquireButton = button("Запрос отчёта", left, 59, part, () -> send(Action.ACQUIRE));
         acquireButton.setTooltip(Tooltip.create(Component.literal("Создать первый отчёт у игрока онлайн; если отчёт уже сохранён за последние сутки — открыть его.")));
         cachedButton = button("Открыть сохранённый", left + part + gap, 59, part, () -> send(Action.CACHED));
-        cachedButton.setTooltip(Tooltip.create(Component.literal("Прочитать последний сохранённый отчёт за 24 часа, включая офлайн-игрока. Новый сбор не запускается.")));
+        cachedButton.setTooltip(Tooltip.create(Component.literal("Открыть последний сохранённый отчёт, даже если игрок офлайн.")));
         freshButton = button("Обновить (онлайн)", left + 2 * (part + gap), 59, paneWidth - 2 * (part + gap), () -> send(Action.REQUEST));
         freshButton.setTooltip(Tooltip.create(Component.literal("Заново собрать отчёт, если игрок сейчас в сети. Ранее сохранённый отчёт остаётся на экране.")));
 

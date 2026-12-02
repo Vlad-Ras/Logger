@@ -156,27 +156,29 @@ public final class ClickHouseNativeSmoke {
         List<LogEntry> pressureRows=List.of();
         var releaseStorage=ReleaseStorageEvidence.rows();
         UUID reportPlayer = UUID.randomUUID();
-        UUID expiredReportPlayer = UUID.randomUUID();
+        UUID offlineReportPlayer = UUID.randomUUID();
+        UUID legacyReportPlayer = UUID.randomUUID();
         Instant reportTime = Instant.ofEpochMilli(System.currentTimeMillis());
         var report = ClientReportPayloads.collect(0,
                 List.of(new ClientReportPayloads.Mod("create", "6.0.10", "Create", "a5".repeat(32))),
                 List.of("file/Пак\" v1.zip"), java.util.Map.of("file/Пак\" v1.zip", "f5".repeat(32)));
         ClickHouseLogStorage db = null;
         try {
+            seedLegacyClientReport(endpoint, user, password, legacyReportPlayer, reportTime.minus(Duration.ofHours(2)));
             db = new ClickHouseLogStorage();
             db.appendBatch("native-" + UUID.randomUUID(), List.of(block, item));
-            db.storeClientReport(reportPlayer, new ClickHouseLogStorage.ClientReport("LegacyAudit",
-                    reportTime.minus(Duration.ofHours(2)), new ClientReportPayloads.Report(0,
-                    List.of(new ClientReportPayloads.Mod("legacy_mod", "1")), List.of(), false)));
             db.storeClientReport(reportPlayer, new ClickHouseLogStorage.ClientReport("NativeAudit", reportTime, report));
-            db.storeClientReport(expiredReportPlayer, new ClickHouseLogStorage.ClientReport("ExpiredAudit",
-                    reportTime.minus(Duration.ofHours(25)), report));
+            db.storeClientReport(reportPlayer, new ClickHouseLogStorage.ClientReport("EarlierAudit",
+                    reportTime.minusMillis(1), new ClientReportPayloads.Report(0, List.of(), List.of(), false)));
+            db.storeClientReport(offlineReportPlayer, new ClickHouseLogStorage.ClientReport("OfflineAudit",
+                    reportTime.minus(Duration.ofDays(8)), report));
             db.shutdown();db=null;
             // Reproduce an existing split installation that predates weapon evidence columns.
             // This fixture touches only the explicitly named isolated CI database on loopback.
             seedOldWeaponSchema(endpoint,user,password);
             db = new ClickHouseLogStorage();
-            verifyClientReportRetention(db, endpoint, user, password, reportPlayer, expiredReportPlayer, reportTime, report);
+            verifyClientReportRetention(db, endpoint, user, password, reportPlayer, offlineReportPlayer,
+                    legacyReportPlayer, reportTime, report);
             db.appendBatch("native-weapons-"+UUID.randomUUID(),weapons);
             db.appendBatch("native-setting-"+UUID.randomUUID(),List.of(setting));verifySetting(db,setting);
             db.appendBatch("native-interaction-"+UUID.randomUUID(),List.of(interaction));verifyInteraction(db,interaction);
@@ -429,22 +431,42 @@ public final class ClickHouseNativeSmoke {
         System.out.println("AE2_CONFIGURATION_CLICKHOUSE_OK: minimal mode retains both full filter/upgrade/cell/setting states, components, exact long, actor/address, feed/ID and reopened connection");
     }
     private static void verifyClientReportRetention(ClickHouseLogStorage db, String endpoint, String user, String password,
-                                                    UUID player, UUID expiredPlayer, Instant time,
+                                                    UUID player, UUID offlinePlayer, UUID legacyPlayer, Instant time,
                                                     ClientReportPayloads.Report report) throws Exception {
         var expected = new ClickHouseLogStorage.ClientReport("NativeAudit", time, report);
         check(expected.equals(db.findClientReport(player, "UnrelatedName")), "Latest client report did not survive reconnect by UUID");
         check(expected.equals(db.findClientReport(null, "nativeaudit")), "Offline report missing by case-insensitive nickname");
-        var legacy = db.findClientReport(null, "legacyaudit");
+        check(db.findClientReport(null, "earlieraudit") == null, "Offline lookup found a superseded report");
+        var legacy = db.findClientReport(legacyPlayer, "UnrelatedName");
         check(legacy != null && legacy.report().mods().equals(List.of(new ClientReportPayloads.Mod("legacy_mod", "1"))),
-                "Stored two-field mod entry lost its ID fallback");
-        check(db.findClientReport(expiredPlayer, "ExpiredAudit") == null && db.findClientReport(null, "expiredaudit") == null,
-                "A report older than 24 hours was returned");
+                "Legacy report was not migrated or lost its ID fallback");
+        var offline = new ClickHouseLogStorage.ClientReport("OfflineAudit", time.minus(Duration.ofDays(8)), report);
+        check(offline.equals(db.findClientReport(offlinePlayer, "UnrelatedName"))
+                        && offline.equals(db.findClientReport(null, "offlineaudit")),
+                "The last offline report expired");
         executeNativeSql(endpoint, user, password, "OPTIMIZE TABLE " + db.clientReportTable() + " FINAL");
         String count = executeNativeSql(endpoint, user, password, "SELECT count() FROM " + db.clientReportTable()
-                + " WHERE player_uuid = toUUID('" + expiredPlayer + "')");
-        check(count.strip().equals("0"), "ClickHouse TTL merge retained an expired client report");
-        check(expected.equals(db.findClientReport(null, "nativeaudit")), "TTL merge removed a fresh report");
-        System.out.println("CLIENT_REPORT_CLICKHOUSE_OK: latest snapshot, reopened connection, offline lookup and physical TTL deletion");
+                + " WHERE player_uuid = toUUID('" + player + "')");
+        check(count.strip().equals("1"), "Latest report table retained superseded rows after merge");
+        check(expected.equals(db.findClientReport(null, "nativeaudit"))
+                        && offline.equals(db.findClientReport(null, "offlineaudit")), "Merge removed a current report");
+        System.out.println("CLIENT_REPORT_CLICKHOUSE_OK: legacy migration, offline lookup after eight days, out-of-order replacement and merge");
+    }
+
+    private static void seedLegacyClientReport(String endpoint, String user, String password, UUID player, Instant time)
+            throws Exception {
+        executeNativeSql(endpoint, user, password, "CREATE DATABASE IF NOT EXISTS avilixlogger_ci");
+        String table = "avilixlogger_ci.avilixlogger_client_reports";
+        executeNativeSql(endpoint, user, password, "CREATE TABLE IF NOT EXISTS " + table
+                + " (player_uuid UUID, player_name String, received_ms UInt64, payload String)"
+                + " ENGINE = ReplacingMergeTree ORDER BY (player_uuid, received_ms)"
+                + " TTL toDateTime(intDiv(received_ms + 999, 1000), 'UTC') + INTERVAL 24 HOUR");
+        var row = new com.google.gson.JsonObject();
+        row.addProperty("player_uuid", player.toString());
+        row.addProperty("player_name", "LegacyAudit");
+        row.addProperty("received_ms", time.toEpochMilli());
+        row.addProperty("payload", "{\"mods\":[[\"legacy_mod\",\"1\"]],\"packs\":[],\"truncated\":false}");
+        executeNativeSql(endpoint, user, password, "INSERT INTO " + table + " FORMAT JSONEachRow\n" + row + "\n");
     }
 
     private static void seedOldWeaponSchema(String endpoint, String user, String password) throws Exception {

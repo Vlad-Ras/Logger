@@ -366,10 +366,8 @@ public final class ClientReportNetwork {
                 notifyRequester(collection.reply, "Список получен; дополнение SHA-256 не соответствует этому запросу.");
                 return;
             }
-            Instant time = Instant.now();
-            if (!time.isAfter(collection.base.receivedAt())) time = collection.base.receivedAt().plusMillis(1);
-            // ClickHouse stores millisecond timestamps; ensure the enriched version sorts AFTER the base without FINAL.
-            if (time.toEpochMilli() <= collection.base.receivedAt().toEpochMilli()) time = collection.base.receivedAt().plusMillis(1);
+            // Version the supplement just after its own snapshot, even when hashing finishes much later.
+            Instant time = collection.base.receivedAt().plusMillis(1);
             collection.enriched = new ClickHouseLogStorage.ClientReport(collection.base.playerName(), time, collection.assembly.report());
             if (collection.reply != null && canDeliver(collection.reply.source())) collection.reply.report(collection.enriched, collection.matches,
                     collection.assembly.failed() ? "Список получен; SHA-256 сейчас недоступны."
@@ -587,8 +585,8 @@ public final class ClientReportNetwork {
                     server.execute(() -> {
                         if (generation != reportGeneration || !enabled() || !LoggerConfig.isEnabled()
                                 || !canDeliver(reply.source())) return;
-                        if (snapshot == null || !snapshot.receivedAt().plus(Duration.ofHours(24)).isAfter(Instant.now())) {
-                            feedback(reply, "Нет сохранённого отчёта игрока " + playerName + " за последние 24 часа.", true);
+                        if (snapshot == null) {
+                            feedback(reply, "Нет сохранённого отчёта игрока " + playerName + ".", true);
                         } else reply.report(snapshot, matches);
                     });
                 } catch (IOException | RuntimeException failure) {
