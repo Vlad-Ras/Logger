@@ -41,7 +41,7 @@ public final class RollbackCoordinator {
     private static final TicketType<Long> ROLLBACK_CHUNK = TicketType.create("avilixlogger_rollback", Long::compare, 220);
     // Only one prepared preview is retained across confirmations to keep the global memory bounded.
     private static CachedPreview cachedPreview;
-    private record CachedPreview(RollbackPlanManager.Plan plan, List<PreparedScope> scopes) {}
+    private record CachedPreview(RollbackPlanManager.Plan plan, List<PreparedScope> scopes, boolean replayVerified) {}
     public record IssuePage(int total,List<EntityReplayPlan.Issue> issues) {}
 
     /** Reuses the one bounded preview; no NBT or new history request is retained for paging. */
@@ -62,12 +62,8 @@ public final class RollbackCoordinator {
         if (cached == null || cached.plan() != plan) {
             return "Предпросмотр восстановления ещё не готов или уже недоступен. Дождитесь результата или создайте его заново.";
         }
-        for (var scope : cached.scopes()) {
-            if (!scope.rollback().preparationSkips().isEmpty()) {
-                return "План восстановления заблокирован. Откройте причины по объектам и уточните предпросмотр.";
-            }
-        }
-        return null;
+        return cached.replayVerified() ? null
+                : "План восстановления заблокирован. Откройте причины по объектам и уточните предпросмотр.";
     }
 
     private RollbackCoordinator() {}
@@ -172,7 +168,7 @@ public final class RollbackCoordinator {
                                         onError.accept("Параметры предпросмотра изменились или срок плана истёк. Создайте его заново.");
                                         return;
                                     }
-                                    cachedPreview = new CachedPreview(plan, scopes);
+                                    cachedPreview = new CachedPreview(plan, scopes, true);
                                     checked.previewMarkers = preview.previewMarkers;
                                     checked.previewLimited = preview.previewLimited;
                                     checked.preparationIssues = preview.preparationIssues;
@@ -181,7 +177,7 @@ public final class RollbackCoordinator {
                                 active.preflightOnly = true;
                                 return;
                             }
-                            cachedPreview = new CachedPreview(plan, scopes);
+                            cachedPreview = new CachedPreview(plan, scopes, false);
                             onComplete.accept(preview);
                             return;
                         }
