@@ -143,14 +143,15 @@ public final class LogText {
                     && !e.containerSlotsBefore.isBlank() && !e.containerSlotsAfter.isBlank()) {
                 var agg = ContainerSlotDiffUtil.diffAggregated(e.containerSlotsBefore, e.containerSlotsAfter, level.registryAccess());
                 if (agg != null && !agg.isEmpty()) {
-                    java.util.List<String> plus = new java.util.ArrayList<>();
-                    java.util.List<String> minus = new java.util.ArrayList<>();
+                    java.util.List<Component> plus = new java.util.ArrayList<>();
+                    java.util.List<Component> minus = new java.util.ArrayList<>();
                     for (var ent : agg.entrySet()) {
                         int delta = ent.getValue();
                         if (delta == 0) continue;
-                        String name = safeItemNamePlain(level, ent.getKey());
-                        if (delta > 0) plus.add("+" + delta + " " + name);
-                        else minus.add(delta + " " + name);
+                        var label = Component.literal((delta > 0 ? "+" : "") + delta + " ")
+                                .append(itemNameComponent(level, ent.getKey()));
+                        if (delta > 0) plus.add(label.withStyle(ChatFormatting.GREEN));
+                        else minus.add(label.withStyle(ChatFormatting.RED));
                     }
                     int maxEach = 3;
                     if (!plus.isEmpty() || !minus.isEmpty()) {
@@ -158,11 +159,11 @@ public final class LogText {
                         int shown = 0;
                         for (int i = 0; i < plus.size() && i < maxEach; i++) {
                             if (shown++ > 0) c.append(Component.literal(", ").withStyle(ChatFormatting.DARK_GRAY));
-                            c.append(Component.literal(plus.get(i)).withStyle(ChatFormatting.GREEN));
+                            c.append(plus.get(i));
                         }
                         for (int i = 0; i < minus.size() && i < maxEach; i++) {
                             if (shown++ > 0) c.append(Component.literal(", ").withStyle(ChatFormatting.DARK_GRAY));
-                            c.append(Component.literal(minus.get(i)).withStyle(ChatFormatting.RED));
+                            c.append(minus.get(i));
                         }
                         int rest = Math.max(0, (plus.size() - maxEach)) + Math.max(0, (minus.size() - maxEach));
                         if (rest > 0) {
@@ -179,15 +180,6 @@ public final class LogText {
             c.append(Component.literal("[via " + e.source + "]").withStyle(ChatFormatting.DARK_GRAY));
         }
         return c;
-    }
-
-    private static String safeItemNamePlain(ServerLevel level, String itemStackSnbt) {
-        try {
-            MutableComponent c = itemNameComponent(level, itemStackSnbt);
-            return c == null ? "?" : c.getString();
-        } catch (Throwable t) {
-            return "?";
-        }
     }
 
     private static boolean isItemType(ActionType t) {
@@ -466,6 +458,7 @@ public final class LogText {
     }
 
     private static MutableComponent coordComponent(LogEntry e) {
+        if ("*".equals(e.dim)) return Component.literal("координаты не определены").withStyle(ChatFormatting.GRAY);
         String coords = e.x + " " + e.y + " " + e.z;
         String cmd;
         // Keep dimension if known
@@ -486,20 +479,15 @@ public final class LogText {
     }
 
 
-private static MutableComponent blockNameComponent(ServerLevel level, String blockStateSnbtOrId) {
+    private static MutableComponent blockNameComponent(ServerLevel level, String blockStateSnbtOrId) {
         String id = extractBlockId(blockStateSnbtOrId);
-        if (id == null) id = "?";
-        // If we have a level, render translated name; otherwise show id only.
-        if (level != null) {
-            ResourceLocation rl = ResourceLocation.tryParse(id);
-            if (rl != null) {
-                var blk = BuiltInRegistries.BLOCK.get(rl);
-                if (blk != null) {
-                    return Component.translatable(blk.getDescriptionId());
-                }
-            }
+        if (id == null) return Component.literal("блок не определён");
+        var key = ResourceLocation.tryParse(id);
+        if (key == null) return Component.literal(id);
+        if (level != null && BuiltInRegistries.BLOCK.containsKey(key)) {
+            return Component.translatableWithFallback(BuiltInRegistries.BLOCK.get(key).getDescriptionId(), id);
         }
-        return Component.literal(id);
+        return Component.translatableWithFallback("block." + key.getNamespace() + "." + key.getPath().replace('/', '.'), id);
     }
 
     private static String extractBlockId(String s) {
@@ -529,24 +517,21 @@ private static MutableComponent blockNameComponent(ServerLevel level, String blo
             }
         }
 
-        // Фоллбек: по id через реестр
         String id = extractItemId(itemStackSnbt);
-        if (id == null) id = "предмет";
-
-        if (level != null) {
-            ResourceLocation rl = ResourceLocation.tryParse(id);
-            if (rl != null) {
-                Item it = BuiltInRegistries.ITEM.get(rl);
-                if (it != null) {
-                    return Component.translatable(it.getDescriptionId());
-                }
-            }
+        if (id == null) return Component.literal("предмет не определён");
+        var key = ResourceLocation.tryParse(id);
+        if (key == null) return Component.literal(id);
+        if (level != null && BuiltInRegistries.ITEM.containsKey(key)) {
+            Item item = BuiltInRegistries.ITEM.get(key);
+            return Component.translatableWithFallback(item.getDescriptionId(), id);
         }
-        return Component.literal(id);
+        return Component.translatableWithFallback("item." + key.getNamespace() + "." + key.getPath().replace('/', '.'), id);
     }
 
     private static String extractItemId(String itemStackSnbt) {
         if (itemStackSnbt == null) return null;
+        String raw = itemStackSnbt.strip();
+        if (raw.contains(":") && ResourceLocation.tryParse(raw) != null) return raw;
         try {
             var m = ITEM_ID_QUOTED.matcher(itemStackSnbt);
             if (m.find()) return m.group(1);

@@ -114,12 +114,14 @@ public final class LoggerEventHandlers {
         long captureGeneration=ServerCaptureGuard.generation();
         final String dim;
         final BlockPos pos;
+        final int containerId;
         CompoundTag beforeSlots;
         CompoundTag beforeBe;
 
-        ContainerCtx(String dim, BlockPos pos, CompoundTag beforeSlots, CompoundTag beforeBe) {
+        ContainerCtx(String dim, BlockPos pos, int containerId, CompoundTag beforeSlots, CompoundTag beforeBe) {
             this.dim = dim;
             this.pos = pos;
+            this.containerId = containerId;
             this.beforeSlots = beforeSlots;
             this.beforeBe = beforeBe;
         }
@@ -173,14 +175,12 @@ public final class LoggerEventHandlers {
     private static final class GenericMenuCtx {
         long captureGeneration=ServerCaptureGuard.generation();
         final String dim;
-        final BlockPos playerPos;
         final int containerId;
         final String menuClass;
         CompoundTag beforeSlots;
 
-        GenericMenuCtx(String dim, BlockPos playerPos, int containerId, String menuClass, CompoundTag beforeSlots) {
+        GenericMenuCtx(String dim, int containerId, String menuClass, CompoundTag beforeSlots) {
             this.dim = dim;
-            this.playerPos = playerPos;
             this.containerId = containerId;
             this.menuClass = menuClass;
             this.beforeSlots = beforeSlots;
@@ -695,12 +695,42 @@ public final class LoggerEventHandlers {
                     CompoundTag beforeSlots = ContainerSlotSnapshot.snapshotTag(level, storagePos);
                     CompoundTag beforeBe = storagePos.equals(pending.pos) ? pending.beforeBe : NbtSerde.snapshotBlockEntityAt(level, storagePos);
                     if (beforeSlots != null || beforeBe != null) {
-                        OPEN_CONTAINER.put(sp.getUUID(), new ContainerCtx(dim, storagePos, beforeSlots, beforeBe));
+                        OPEN_CONTAINER.put(sp.getUUID(), new ContainerCtx(dim, storagePos, event.getContainer().containerId,
+                                beforeSlots, beforeBe));
                     }
                 }
             }
             }
         } catch (Throwable ignored) {}
+
+        // Menus opened without a block interaction can still have a server-side backing container.
+        if (wantContainers && !trackedMenu) {
+            var menu = event.getContainer();
+            BlockPos storagePos = ContainerSlotSnapshot.menuStoragePos(level, menu, null);
+            if (storagePos != null) {
+                var beforeSlots = ContainerSlotSnapshot.snapshotTag(level, storagePos);
+                var beforeBe = NbtSerde.snapshotBlockEntityAt(level, storagePos);
+                if (beforeSlots != null || beforeBe != null) {
+                    OPEN_CONTAINER.put(sp.getUUID(), new ContainerCtx(dim, storagePos, menu.containerId, beforeSlots, beforeBe));
+                    trackedMenu = true;
+                    if (LoggerConfig.VALUES.logBlocks.get()) {
+                        var state = level.getBlockState(storagePos);
+                        var row = new LogEntry();
+                        row.ts = System.currentTimeMillis();
+                        row.dim = dim;
+                        row.type = ActionType.CONTAINER_OPEN;
+                        row.actorUuid = CauseContext.actorUuid(sp);
+                        row.actorName = CauseContext.actorName(sp);
+                        row.x = storagePos.getX();
+                        row.y = storagePos.getY();
+                        row.z = storagePos.getZ();
+                        row.deferBlockAfter(state);
+                        row.extra = "open menu " + BuiltInRegistries.BLOCK.getKey(state.getBlock());
+                        LoggerRuntime.storage(level).append(row);
+                    }
+                }
+            }
+        }
 
         // 1) When player presses E while riding a vehicle with inventory.
         try {
@@ -742,8 +772,7 @@ public final class LoggerEventHandlers {
                     var menu = event.getContainer();
                     CompoundTag before = GenericMenuSnapshot.snapshot(menu, level.registryAccess());
                     if (before != null) {
-                        OPEN_GENERIC_MENU.put(sp.getUUID(), new GenericMenuCtx(dim, sp.blockPosition().immutable(),
-                                menu.containerId, menu.getClass().getName(), before));
+                        OPEN_GENERIC_MENU.put(sp.getUUID(), new GenericMenuCtx(dim, menu.containerId, menu.getClass().getName(), before));
                     }
                 } catch (Throwable ignored) {}
             }
@@ -917,7 +946,7 @@ public final class LoggerEventHandlers {
                     final long timestamp = System.currentTimeMillis();
                     AsyncLogProcessor.submit(PayloadSizeEstimator.estimateTags(generic.beforeSlots, after), () -> emitContainerChanges(
                             generic.beforeSlots, after, registryAccess, storage,
-                            generic.dim, generic.playerPos, actorUuid, actorName,
+                            generic.dim, null, actorUuid, actorName,
                             "menu:" + generic.menuClass, null, timestamp));
                 }
             }
@@ -928,7 +957,8 @@ public final class LoggerEventHandlers {
         // snapshot on close would double-count cell/upgrade changes and falsely attribute
         // changes caused by an import/export bus while someone merely had its GUI open.
         if (isAe2Menu(event.getContainer())) return;
-        if (ctx == null || ctx.captureGeneration!=ServerCaptureGuard.generation()) return;
+        if (ctx == null || ctx.containerId != event.getContainer().containerId
+                || ctx.captureGeneration!=ServerCaptureGuard.generation()) return;
         if (!ctx.dim.equals(level.dimension().location().toString()) || !WorldSnapshotAccess.readable(level,ctx.pos)) return;
 
         CompoundTag afterSlotsTag = ContainerSlotSnapshot.snapshotTag(level, ctx.pos);
@@ -1007,10 +1037,13 @@ public final class LoggerEventHandlers {
         private MenuAction(ServerPlayer player,String actionSource) {
             this.actionSource=actionSource;
             this.player = player; menu = player.containerMenu; level = player.serverLevel();
-            block = OPEN_CONTAINER.get(player.getUUID()); entity = OPEN_ENTITY_CONTAINER.get(player.getUUID());
+            var blockContext = OPEN_CONTAINER.get(player.getUUID());
+            block = blockContext != null && blockContext.containerId == menu.containerId
+                    && blockContext.dim.equals(level.dimension().location().toString()) ? blockContext : null;
+            entity = OPEN_ENTITY_CONTAINER.get(player.getUUID());
             generic = OPEN_GENERIC_MENU.get(player.getUUID());
-            pos = block != null ? block.pos : entity != null && level.getEntity(entity.entityUuid) != null
-                    ? level.getEntity(entity.entityUuid).blockPosition().immutable() : player.blockPosition().immutable();
+            var targetEntity = entity == null ? null : level.getEntity(entity.entityUuid);
+            pos = block != null ? block.pos : targetEntity == null ? null : targetEntity.blockPosition().immutable();
             if(block!=null && !WorldSnapshotAccess.readable(level,block.pos))throw new IllegalStateException("Container chunk unloaded");
             beforeProperties=GenericMenuSnapshot.properties(menu);
             before = snapshot(); beforeBe = block == null ? null : NbtSerde.snapshotBlockEntityAt(level,block.pos);
@@ -1052,7 +1085,8 @@ public final class LoggerEventHandlers {
             var afterTag=new CompoundTag();afterTag.putIntArray("Properties",after);
             var row=new LogEntry();row.ts=System.currentTimeMillis();row.type=ActionType.GUI_CHANGE;
             row.actorUuid=CauseContext.actorUuid(player);row.actorName=CauseContext.actorName(player);
-            row.dim=level.dimension().location().toString();row.x=pos.getX();row.y=pos.getY();row.z=pos.getZ();row.source=actionSource;
+            BlockPos propertyPos = pos == null ? player.blockPosition() : pos;
+            row.dim=level.dimension().location().toString();row.x=propertyPos.getX();row.y=propertyPos.getY();row.z=propertyPos.getZ();row.source=actionSource;
             row.extra="menu="+menu.getClass().getName()+"; synchronized properties; audit only";
             row.deferSnapshot(LogEntry.SnapshotField.BE_BEFORE,beforeTag);row.deferSnapshot(LogEntry.SnapshotField.BE_AFTER,afterTag);
             LoggerRuntime.storage(level).append(row);
@@ -1124,7 +1158,8 @@ public final class LoggerEventHandlers {
             UUID actor,String name,String source,String block,int slot,CompoundTag address,ItemStack before,ItemStack after,ActionType type,ItemStack item,int count) {
         var normalized=item.copy();normalized.setCount(1);
         var row=containerDeltaEntry(ts,dim,pos,actor,name,source,block,type,NbtSerde.writeItemStackHotPath(normalized,access),count,
-            "container slot "+slot+"; before="+before.getCount()+"; after="+after.getCount()+"; position="+(address==null?"interface-target":"physical-container"));
+            "container slot "+slot+"; before="+before.getCount()+"; after="+after.getCount()+"; position="
+                    +(pos==null?"unknown":address==null?"interface-target":"physical-container"));
         var evidence=new CompoundTag();var detail=new CompoundTag();detail.putInt("Slot",slot);
         detail.putInt("LocalSlot",address==null?slot:slot-address.getInt("FirstSlot"));detail.putBoolean("PhysicalAddressKnown",address!=null);
         detail.putInt("BeforeCount",before.getCount());detail.putInt("AfterCount",after.getCount());
@@ -1138,13 +1173,15 @@ public final class LoggerEventHandlers {
             String source, String blockAfter, ActionType type, String itemSnbt, int count, String extra) {
         LogEntry entry = new LogEntry();
         entry.ts = ts;
-        entry.dim = dim;
+        entry.dim = pos == null ? "*" : dim;
         entry.type = type;
         entry.actorUuid = actorUuid;
         entry.actorName = actorName;
-        entry.x = pos.getX();
-        entry.y = pos.getY();
-        entry.z = pos.getZ();
+        if (pos != null) {
+            entry.x = pos.getX();
+            entry.y = pos.getY();
+            entry.z = pos.getZ();
+        }
         entry.source = source;
         entry.blockAfter = blockAfter;
         entry.itemStackNbt = itemSnbt;

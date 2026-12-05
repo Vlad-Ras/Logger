@@ -159,10 +159,50 @@ public final class CartHistoryScreen extends LoggerScreen {
     public void onClose(){action(Action.CLOSE,"",0);Minecraft.getInstance().setScreen(parent);}
     public boolean isPauseScreen(){return false;}
     public static CartHistoryScreen owner(Screen current){return current instanceof CartHistoryScreen s?s:current instanceof Panel panel?panel.parent:null;}
-    public void confirmation(String message,String command){
-        operationRunning=false;updateButtons();try{Minecraft.getInstance().setScreen(new Confirmation(this,message,C2SCartActionPayload.confirmation(command)));}
-        catch(IllegalArgumentException e){message("Неверное подтверждение сервера: "+e.getMessage(),true);}
+    public void confirmation(String message, String command) {
+        operationRunning = false;
+        updateButtons();
+        try {
+            if (command.startsWith("log cart confirm-reissue ")) {
+                String[] parts = command.split(" ");
+                if (parts.length != 6 || !canReissue()) throw new IllegalArgumentException("Повторная выдача недоступна");
+                String cart = java.util.UUID.fromString(parts[3]).toString();
+                long entry = Long.parseLong(parts[4]);
+                if (entry <= 0) throw new IllegalArgumentException("Неверный номер записи");
+                String token = java.util.UUID.fromString(parts[5]).toString();
+                Minecraft.getInstance().setScreen(new Confirmation(this, message, Action.CANCEL_RECOVERY,
+                        () -> sendReissueCommand("confirm-reissue " + cart + " " + entry + " " + token)));
+            } else {
+                var payload = C2SCartActionPayload.confirmation(command);
+                Action cancel = payload.action() == Action.CONFIRM_RECOVERY ? Action.CANCEL_RECOVERY : Action.CANCEL_ROLLBACK;
+                Minecraft.getInstance().setScreen(new Confirmation(this, message, cancel,
+                        () -> action(payload.action(), payload.cartId(), payload.entry())));
+            }
+        } catch (IllegalArgumentException e) {
+            message("Неверное подтверждение сервера: " + e.getMessage(), true);
+        }
     }
+
+    private boolean canReissue() {
+        var connection = Minecraft.getInstance().getConnection();
+        if (!canRestore || connection == null) return false;
+        var log = connection.getCommands().getRoot().getChild("log");
+        var cart = log == null ? null : log.getChild("cart");
+        return cart != null && cart.getChild("reissue") != null;
+    }
+
+    private void sendReissueCommand(String arguments) {
+        var connection = Minecraft.getInstance().getConnection();
+        if (!canReissue() || connection == null) {
+            message("Повторная выдача недоступна.", true);
+            return;
+        }
+        operationRunning = true;
+        status = "Запрос операции…";
+        updateButtons();
+        connection.sendCommand("log cart " + arguments);
+    }
+
     private abstract static class Panel extends LoggerScreen {
         final CartHistoryScreen parent;int scroll;final WrappedLogText layout=new WrappedLogText();
         Panel(CartHistoryScreen parent,String title){super(Component.literal(title));this.parent=parent;}
@@ -184,8 +224,26 @@ public final class CartHistoryScreen extends LoggerScreen {
             entry=new LoggerGuiWidgets.ScaledEditBox(font,margin,58,w,20,Component.literal("Номер записи entry"),()->LogViewerScreen.sharedControlScale(width,height));entry.setMaxLength(19);entry.setValue(selected==null?"":Long.toString(selected.entry()));entry.setHint(Component.literal("entry — номер записи из истории"));addRenderableWidget(entry);
             button(this,"История этого ID",margin,86,col,()->parent.showHistory(id.getValue().trim()));
             button(this,"Перейти к entry",margin+col+5,86,col,()->withEntry(value->{Minecraft.getInstance().setScreen(parent);if(parent.loading){parent.message("Дождитесь загрузки страницы",true);return;}parent.seekEntry=value;parent.search(id.getValue().trim(),"",false,value==Long.MAX_VALUE?0:value+1);}));
-            var latest=button(this,"Последнее состояние → предмет",margin,110,col,()->send(Action.RECOVER,0));destructive.add(latest);latest.active=parent.canRestore&&!parent.operationRunning;
-            var selectedState=button(this,"Состояние entry → предмет",margin+col+5,110,col,()->withEntry(value->send(Action.RECOVER,value)));destructive.add(selectedState);selectedState.active=parent.canRestore&&!parent.operationRunning;
+            boolean reissue = parent.canReissue();
+            int restoreWidth = reissue ? (w - 10) / 3 : col;
+            var latest = button(this, "Последнее → предмет", margin, 110, restoreWidth, () -> send(Action.RECOVER, 0));
+            destructive.add(latest);
+            var selectedState = button(this, "Запись → предмет", margin + restoreWidth + 5, 110, restoreWidth,
+                    () -> withEntry(value -> send(Action.RECOVER, value)));
+            destructive.add(selectedState);
+            if (reissue) {
+                var repeat = button(this, "Повторная выдача", margin + 2 * (restoreWidth + 5), 110, w - 2 * (restoreWidth + 5),
+                        () -> withEntry(value -> {
+                            try {
+                                var cart = java.util.UUID.fromString(id.getValue().strip());
+                                Minecraft.getInstance().setScreen(new ReissueReason(parent, cart, value));
+                            } catch (IllegalArgumentException invalid) {
+                                parent.message("Неверный UUID штуковины.", true);
+                                Minecraft.getInstance().setScreen(new Journal(parent));
+                            }
+                        }));
+                destructive.add(repeat);
+            }
             var rollback=button(this,"Откатить действия к entry",margin,134,col,()->withEntry(value->send(Action.ROLLBACK,value)));destructive.add(rollback);rollback.active=parent.canRestore&&!parent.operationRunning;
             button(this,"Подробности строки",margin+col+5,134,col,()->Minecraft.getInstance().setScreen(new Details(parent)));
             button(this,"Отменить восстановление",margin,158,col,()->{parent.action(Action.CANCEL_RECOVERY,"",0);onClose();});
@@ -208,12 +266,54 @@ public final class CartHistoryScreen extends LoggerScreen {
         protected void init(){int w=(width-45)/2;button(this,"Копировать журнал",20,height-30,w,()->parent.copy(String.join("\n\n",parent.journal)));button(this,"Назад",25+w,height-30,w,this::onClose);}
         public void render(GuiGraphics g,int x,int y,float dt){background(g);text(g,parent.journalText(),36,height-42);super.render(g,x,y,dt);}
     }
+    private static final class ReissueReason extends Panel {
+        private final java.util.UUID cart;
+        private final long entry;
+
+        ReissueReason(CartHistoryScreen parent, java.util.UUID cart, long entry) {
+            super(parent, "Повторная выдача штуковины");
+            this.cart = cart;
+            this.entry = entry;
+        }
+
+        @Override protected void init() {
+            int w = width - 40;
+            var reason = addRenderableWidget(new LoggerGuiWidgets.ScaledEditBox(font, 20, 84, w, 20,
+                    Component.literal("Причина повторной выдачи"), () -> LogViewerScreen.sharedControlScale(width, height)));
+            reason.setHint(Component.literal("Причина повторной выдачи"));
+            reason.setMaxLength(160);
+            var preview = button(this, "Предпросмотр", 20, height - 35, (w - 5) / 2, () -> {
+                parent.sendReissueCommand("reissue " + cart + " " + entry + " " + reason.getValue().strip());
+                onClose();
+            });
+            preview.active = false;
+            reason.setResponder(value -> preview.active = !value.isBlank() && parent.canReissue());
+            button(this, "Отмена", 25 + (w - 5) / 2, height - 35, w - 5 - (w - 5) / 2, this::onClose);
+            setInitialFocus(reason);
+        }
+
+        @Override public void render(GuiGraphics graphics, int x, int y, float dt) {
+            background(graphics);
+            text(graphics, "UUID " + cart + "\nЗапись #" + entry, 40, 78);
+            super.render(graphics, x, y, dt);
+        }
+    }
+
     private static final class Confirmation extends Panel {
-        private final String message,expiredMessage;private final C2SCartActionPayload payload;private final long expires=System.currentTimeMillis()+120000;
+        private final String message,expiredMessage;
+        private final Action cancel;
+        private final Runnable apply;
+        private final long expires=System.currentTimeMillis()+120000;
         private Button confirm;
-        Confirmation(CartHistoryScreen parent,String message,C2SCartActionPayload payload){super(parent,"Подтверждение операции");this.message=message;this.expiredMessage=message+"\n\nПодтверждение истекло. Запросите предпросмотр заново.";this.payload=payload;}
-        protected void init(){int w=(width-45)/2;confirm=button(this,"Подтвердить",20,height-35,w,()->{parent.action(payload.action(),payload.cartId(),payload.entry());Minecraft.getInstance().setScreen(parent);});button(this,"Отмена",25+w,height-35,w,this::onClose);}
+        Confirmation(CartHistoryScreen parent, String message, Action cancel, Runnable apply) {
+            super(parent, "Подтверждение операции");
+            this.message = message;
+            this.expiredMessage = message + "\n\nПодтверждение истекло. Запросите предпросмотр заново.";
+            this.cancel = cancel;
+            this.apply = apply;
+        }
+        protected void init(){int w=(width-45)/2;confirm=button(this,"Подтвердить",20,height-35,w,()->{apply.run();Minecraft.getInstance().setScreen(parent);});button(this,"Отмена",25+w,height-35,w,this::onClose);}
         public void render(GuiGraphics g,int x,int y,float dt){background(g);confirm.active=System.currentTimeMillis()<expires;text(g,confirm.active?message:expiredMessage,40,height-50);super.render(g,x,y,dt);}
-        public void onClose(){parent.action(payload.action()==Action.CONFIRM_RECOVERY?Action.CANCEL_RECOVERY:Action.CANCEL_ROLLBACK,"",0);super.onClose();}
+        public void onClose(){parent.action(cancel,"",0);super.onClose();}
     }
 }

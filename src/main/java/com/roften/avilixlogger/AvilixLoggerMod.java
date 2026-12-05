@@ -124,7 +124,10 @@ public final class AvilixLoggerMod {
         com.roften.avilixlogger.core.RecoveryJournal.recoverOnStartup(event.getServer());
         com.roften.avilixlogger.core.PlayerDeathAudit.reset();
         com.roften.avilixlogger.core.ServerCaptureGuard.start(Thread.currentThread(),gap->{
-            LOGGER.error("[AvilixLogger] ЗАХВАТ ОСТАНОВЛЕН ДЛЯ ЗАЩИТЫ TPS. since={}, queue={}, reason={}. Принятые записи сохраняются; новые события могут отсутствовать. Возобновление: /log perf resume или GUI.",java.time.Instant.ofEpochMilli(gap.since()),gap.queue(),gap.reason());
+            LOGGER.warn("[AvilixLogger] {} since={}, queue={}, reason={}. Принятые записи сохраняются.",
+                    com.roften.avilixlogger.core.ServerCaptureGuard.paused()
+                            ? "Захват приостановлен для защиты TPS." : "Перегрузка очереди. Запись продолжается с пропусками.",
+                    java.time.Instant.ofEpochMilli(gap.since()), gap.queue(), gap.reason());
             if(event.getServer().isRunning())event.getServer().execute(()->LoggerNetwork.broadcastCaptureHealth(event.getServer()));
         });
         // Restore persisted switches before the first server/player tick.

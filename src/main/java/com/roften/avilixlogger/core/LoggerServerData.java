@@ -2,12 +2,7 @@ package com.roften.avilixlogger.core;
 
 import com.roften.avilixlogger.LoggerConfig;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.ListTag;
-import net.minecraft.nbt.Tag;
 
-import java.time.Duration;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.UUID;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.server.level.ServerLevel;
@@ -25,9 +20,6 @@ public final class LoggerServerData extends SavedData {
     private static final String KEY_CAPTURE_MASK = "guiCaptureDisabledMask";
     private static final String KEY_CAPTURE_REVISION = "guiCaptureRevision";
 
-    private static final long REPORT_INTERVAL_MS = Duration.ofHours(24).toMillis();
-    private static final int MAX_REPORT_COOLDOWNS = 4096;
-    private final Map<UUID, Long> reportCooldowns = new HashMap<>();
     private final java.util.Set<UUID> reportAlertSubscribers = new java.util.HashSet<>();
 
     private String inspectToolItemId;
@@ -75,15 +67,6 @@ public final class LoggerServerData extends SavedData {
                 if (subscriptions.getBoolean(uuid)) d.reportAlertSubscribers.add(UUID.fromString(uuid));
             } catch (IllegalArgumentException ignored) {}
         }
-        // 2.1.33 wrote cooldowns BEFORE receiving a report. Do not import those
-        // unverified reservations: otherwise failed clients remain blocked for 24h.
-        var cooldowns = tag.getList("clientReportSuccessUntil", Tag.TAG_COMPOUND);
-        long now = System.currentTimeMillis();
-        for (int i = 0; i < Math.min(MAX_REPORT_COOLDOWNS, cooldowns.size()); i++) {
-            var entry = cooldowns.getCompound(i);
-            long until = entry.getLong("until");
-            if (entry.hasUUID("player") && until > now) d.reportCooldowns.put(entry.getUUID("player"), until);
-        }
         return d;
     }
 
@@ -102,18 +85,8 @@ public final class LoggerServerData extends SavedData {
             }
         }
         tag.put(KEY_PRESETS, p);
-        pruneClientReportCooldowns(System.currentTimeMillis());
         tag.remove("clientReportCooldowns");
-        if (!reportCooldowns.isEmpty()) {
-            var cooldowns = new ListTag();
-            reportCooldowns.forEach((player, until) -> {
-                var entry = new CompoundTag();
-                entry.putUUID("player", player);
-                entry.putLong("until", until);
-                cooldowns.add(entry);
-            });
-            tag.put("clientReportSuccessUntil", cooldowns);
-        }
+        tag.remove("clientReportSuccessUntil");
         var subscriptions = new CompoundTag();
         reportAlertSubscribers.forEach(uuid -> subscriptions.putBoolean(uuid.toString(), true));
         tag.put("clientReportAlertSubscribers", subscriptions);
@@ -126,31 +99,6 @@ public final class LoggerServerData extends SavedData {
 
     public void setClientReportAlerts(UUID player, boolean enabled) {
         if (enabled ? reportAlertSubscribers.add(player) : reportAlertSubscribers.remove(player)) setDirty();
-    }
-
-    /** Check eligibility without changing the persisted schedule. Server thread only. */
-    public long nextClientReportAt(UUID player, long now) {
-        long until = reportCooldowns.getOrDefault(player, 0L);
-        return until > now ? until : 0L;
-    }
-
-    /** Only a ClickHouse-acknowledged report is allowed to advance the 24h schedule. */
-    public void markClientReportSaved(UUID player, long now) {
-        if (!reportCooldowns.containsKey(player) && reportCooldowns.size() >= MAX_REPORT_COOLDOWNS) {
-            pruneClientReportCooldowns(now);
-            if (reportCooldowns.size() >= MAX_REPORT_COOLDOWNS) {
-                // Keep the new success even when more than 4096 distinct users joined today.
-                UUID earliest = reportCooldowns.entrySet().stream()
-                        .min(Map.Entry.comparingByValue()).orElseThrow().getKey();
-                reportCooldowns.remove(earliest);
-            }
-        }
-        reportCooldowns.put(player, now + REPORT_INTERVAL_MS);
-        setDirty();
-    }
-
-    private void pruneClientReportCooldowns(long now) {
-        if (reportCooldowns.values().removeIf(until -> until <= now)) setDirty();
     }
 
     public long captureMask() { return guiCaptureDisabledMask; }

@@ -48,9 +48,10 @@ public final class RollbackPlanManager {
         private final EnumSet<ActionType> types;
         private final List<Scope> scopes;
         private final boolean replay;
+        private final boolean partialReplay;
 
         private Plan(String id, UUID playerId, long targetTs, long cutoffTs, long expiresAt,
-                     String actor, EnumSet<ActionType> types, List<Scope> scopes, boolean replay) {
+                     String actor, EnumSet<ActionType> types, List<Scope> scopes, boolean replay, boolean partialReplay) {
             this.id = id;
             this.playerId = playerId;
             this.targetTs = targetTs;
@@ -60,6 +61,7 @@ public final class RollbackPlanManager {
             this.types = types == null ? null : types.clone();
             this.scopes = List.copyOf(scopes);
             this.replay = replay;
+            this.partialReplay = replay && partialReplay;
         }
 
         public String id() { return id; }
@@ -70,6 +72,7 @@ public final class RollbackPlanManager {
         public String actor() { return actor; }
         public EnumSet<ActionType> types() { return types == null ? null : types.clone(); }
         public boolean replay() { return replay; }
+        public boolean partialReplay() { return partialReplay; }
 
         public Scope previewBounds() {
             Scope first = scopes.getFirst();
@@ -102,10 +105,15 @@ public final class RollbackPlanManager {
 
     public static Plan save(UUID playerId, long targetTs, long cutoffTs, String actor,
                             EnumSet<ActionType> types, List<Scope> scopes, boolean replay) {
+        return save(playerId, targetTs, cutoffTs, actor, types, scopes, replay, false);
+    }
+
+    public static Plan save(UUID playerId, long targetTs, long cutoffTs, String actor,
+                            EnumSet<ActionType> types, List<Scope> scopes, boolean replay, boolean partialReplay) {
         if (playerId == null || scopes == null || scopes.isEmpty()) return null;
         long now = System.currentTimeMillis();
         String id = UUID.randomUUID().toString().substring(0, 8);
-        Plan plan = new Plan(id, playerId, targetTs, cutoffTs, now + PLAN_TTL_MS, actor, types, scopes, replay);
+        Plan plan = new Plan(id, playerId, targetTs, cutoffTs, now + PLAN_TTL_MS, actor, types, scopes, replay, partialReplay);
         PLANS.put(playerId, plan);
         return plan;
     }

@@ -3,7 +3,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Consumer;
 
-/** Only new server capture stops. Already accepted worker tasks continue to drain. */
+/** Bounded server admission. Already accepted worker tasks continue to drain. */
 public final class ServerCaptureGuard {
     public record Gap(long since,long until,String queue,String reason,long rejected,long suppressedChecks){}
     private static final class Fault {
@@ -32,13 +32,32 @@ public final class ServerCaptureGuard {
     }
     /** Main-thread contexts use this identity and keep separate storage for other threads. */
     static boolean onServerThread() { return Thread.currentThread() == serverThread; }
-    public static boolean paused(){return fault!=null;}
+    public static boolean hasOpenGap() { return fault != null; }
+    public static boolean paused() { return hasOpenGap() && CaptureTypePolicy.enabled(30); }
     public static long generation(){return generation;}
-    public static boolean captureAllowed(){var current=fault;if(current==null||Thread.currentThread()!=serverThread)return true;current.suppressed.increment();return false;}
-    static <T> boolean enqueue(WeightedQueue<T> queue,T value,long bytes){
-        if(Thread.currentThread()!=serverThread || !CaptureTypePolicy.enabled(30) && fault==null){queue.put(value,bytes);return true;}
-        var current=fault;if(current!=null){current.rejected.increment();return false;}
-        var offered=queue.offer(value,bytes);if(offered==WeightedQueue.Offer.ACCEPTED)return true;
+    public static boolean captureAllowed() {
+        var current = fault;
+        if (current == null || Thread.currentThread() != serverThread || !CaptureTypePolicy.enabled(30)) return true;
+        current.suppressed.increment();
+        return false;
+    }
+
+    static <T> boolean enqueue(WeightedQueue<T> queue, T value, long bytes) {
+        if (Thread.currentThread() != serverThread) {
+            queue.put(value, bytes);
+            return true;
+        }
+        var current = fault;
+        if (current != null && CaptureTypePolicy.enabled(30)) {
+            current.rejected.increment();
+            return false;
+        }
+        var offered = queue.offer(value, bytes);
+        if (offered == WeightedQueue.Offer.ACCEPTED) return true;
+        if (current != null) {
+            current.rejected.increment();
+            return false;
+        }
         CaptureCoverage.invalidate("capture queue overflow");
         current=new Fault(queue.name(),offered.name());generation++;fault=current;
         var notice=current.snapshot(0);var callback=listener;
@@ -53,13 +72,17 @@ public final class ServerCaptureGuard {
     public static String report(){
         if (!com.roften.avilixlogger.LoggerConfig.isEnabled()) return "Запись отключена в конфигурации.";
         var gap=active();if(gap==null)gap=last;
-        String mode=CaptureTypePolicy.enabled(30)?"Переполнение: временная пауза с автоматическим возобновлением.":"Переполнение: ожидание очереди, серверный тик может задерживаться.";
+        String mode = CaptureTypePolicy.enabled(30) ? "Переполнение: временная пауза с автоматическим возобновлением."
+                : "Переполнение: запись продолжается, отдельные задания могут быть отклонены.";
         if(gap==null)return "Запись событий работает. "+mode;
         String queue=switch(gap.queue()){case "cpu"->"обработка снимков";case "events"->"события";case "journal"->"запись на диск";default->gap.queue();};
         String reason=switch(gap.reason()){case "FULL"->"достигнут лимит очереди: обработка медленнее поступления";case "BUSY"->"очередь не освободила блокировку за 0,2 мс";case "OVERSIZED"->"крупный снимок не принят: буфер ещё занят";default->gap.reason();};
-        return (gap.until()==0?"ЗАПИСЬ ВРЕМЕННО ПРИОСТАНОВЛЕНА с ":"Запись работает. Последняя пауза: ")+GAP_TIME.format(java.time.Instant.ofEpochMilli(gap.since()))
+        String state = gap.until() != 0 ? "Запись работает. Последний интервал пропуска с "
+                : paused() ? "ЗАПИСЬ ВРЕМЕННО ПРИОСТАНОВЛЕНА с " : "Запись продолжается. Есть пропуски с ";
+        return state+GAP_TIME.format(java.time.Instant.ofEpochMilli(gap.since()))
             +".\nПричина: "+queue+" — "+reason+".\nОтклонено заданий: "+gap.rejected()+"; пропущено проверок: "+gap.suppressedChecks()+" (это не число игровых действий)."
-            +(gap.until()==0?"\nПосле освобождения очередей запись возобновится автоматически. Пропущенные действия восстановить нельзя.":"\nПауза завершена в "+GAP_TIME.format(java.time.Instant.ofEpochMilli(gap.until()))+"; интервал передан на запись в журнал.")
+            +(gap.until()==0 ? "\nИнтервал будет отмечен в журнале после разгрузки очереди."
+                    : "\nИнтервал завершён в "+GAP_TIME.format(java.time.Instant.ofEpochMilli(gap.until()))+" и передан на запись в журнал.")
             +"\nРежим можно изменить: Главный экран → Запись событий → Переполнение. "+mode;
     }
 }

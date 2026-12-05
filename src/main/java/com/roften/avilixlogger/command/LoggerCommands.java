@@ -1484,6 +1484,7 @@ public final class LoggerCommands {
         String preset;             // --preset
         boolean confirm;           // --confirm
         boolean cancel;            // --cancel
+        boolean force;             // --force, replay preview only
         boolean weSelection;       // --we (use WorldEdit selection)
         boolean targetBlock;       // --block (targeted block)
 
@@ -1506,6 +1507,7 @@ public final class LoggerCommands {
             p.preset = this.preset;
             p.confirm = this.confirm;
             p.cancel = this.cancel;
+            p.force = this.force;
             p.weSelection = this.weSelection;
             p.targetBlock = this.targetBlock;
             return p;
@@ -1625,6 +1627,10 @@ public final class LoggerCommands {
                 }
                 case "confirm", "c" -> out.confirm = true;
                 case "cancel" -> out.cancel = true;
+                case "force" -> {
+                    if (val != null) errors.add("--force не принимает значение");
+                    else out.force = true;
+                }
                 case "we", "worldedit" -> out.weSelection = true;
                 case "block", "target", "target-block" -> out.targetBlock = true;
                 default -> errors.add("Неизвестный флаг: --" + key);
@@ -1789,6 +1795,7 @@ public final class LoggerCommands {
         // Safety actions can never be inherited from a stored preset.
         merged.confirm = direct.confirm;
         merged.cancel = direct.cancel;
+        merged.force = direct.force;
         merged.weSelection = direct.weSelection || base.weSelection;
         merged.targetBlock = direct.targetBlock || base.targetBlock;
         if (!presetErrors.isEmpty()) {
@@ -1913,6 +1920,11 @@ public final class LoggerCommands {
             return 0;
         }
 
+        if (f.force && (!replay || f.confirm || f.cancel)) {
+            ctx.getSource().sendFailure(Component.literal("--force указывается только при создании предпросмотра /log replay."));
+            return 0;
+        }
+
         // Confirmation and cancellation intentionally use no recalculated arguments.
         if (f.cancel) {
             RollbackPlanManager.Plan removed = RollbackPlanManager.clear(sp.getUUID());
@@ -2023,7 +2035,7 @@ public final class LoggerCommands {
             }
         }
 
-        return prepareRollbackPreview(ctx.getSource(), sp, targetTs, cutoffTs, actor, f.types, scopes, replay);
+        return prepareRollbackPreview(ctx.getSource(), sp, targetTs, cutoffTs, actor, f.types, scopes, replay, f.force);
     }
 
     private static int replayAllSources(CommandSourceStack src, String planId) {
@@ -2041,16 +2053,16 @@ public final class LoggerCommands {
             src.sendFailure(Component.literal("Дождитесь завершения текущей операции перед повторным предпросмотром."));
             return 0;
         }
-        return prepareRollbackPreview(src, player, previous.targetTs(), previous.cutoffTs(), null, null, previous.scopes(), true);
+        return prepareRollbackPreview(src, player, previous.targetTs(), previous.cutoffTs(), null, null, previous.scopes(), true, false);
     }
 
     private static int prepareRollbackPreview(CommandSourceStack src, ServerPlayer sp, long targetTs, long cutoffTs,
                                               String actor, EnumSet<ActionType> types, List<RollbackPlanManager.Scope> scopes,
-                                              boolean replay) {
+                                              boolean replay, boolean partialReplay) {
         RollbackCoordinator.cancelPreparation(sp.getUUID());
         clearRollbackPreview(sp);
         RollbackPlanManager.Plan plan = RollbackPlanManager.save(
-                sp.getUUID(), targetTs, cutoffTs, actor, types, scopes, replay);
+                sp.getUUID(), targetTs, cutoffTs, actor, types, scopes, replay, partialReplay);
         if (plan == null) {
             src.sendFailure(Component.literal("Не удалось сохранить план отката."));
             return 0;
@@ -2170,6 +2182,9 @@ public final class LoggerCommands {
         src.sendSystemMessage(Component.literal((plan.replay() ? "Конец периода: " : "Будут отменены действия после цели и до снимка предпросмотра ")
                 + formatRollbackMoment(plan.cutoffTs()) + ".").withStyle(ChatFormatting.GRAY));
 
+        if (plan.partialReplay()) src.sendSystemMessage(Component.literal(
+                "Режим --force. При разрывах истории план включает только проверяемые независимые блоки.")
+                .withStyle(ChatFormatting.YELLOW));
         if (plan.replay()) src.sendSystemMessage(Component.literal(
                 "Это период повторного применения журнала после старта сервера. --at/--t — начало, --until — конец. "
                         + "Для отмены действий и возврата к прошлому моменту используйте /log rollback.").withStyle(ChatFormatting.GRAY));
@@ -2319,6 +2334,8 @@ public final class LoggerCommands {
             case "replay_filtered_chain" -> "история позиции содержит действия вне выбранных игроков/типов";
             case "replay_unpaired_container_delta" -> "операция со слотами не имеет связанного полного снимка";
             case "replay_history_gap" -> "разрыв последовательности снимков";
+            case "replay_force_dependency" -> "позиция соседствует с пропуском либо её независимость не доказана";
+            case "replay_force_linked_entity" -> "при пропусках истории эта сущность исключена из частичного плана";
             case "replay_linked_create" -> "связанная конструкция Create требует отдельного восстановления";
             case "replay_incomplete_or_unknown_block" -> "неизвестный блок или отсутствует полный NBT";
             case "replay_already_current" -> "позиция уже восстановлена";

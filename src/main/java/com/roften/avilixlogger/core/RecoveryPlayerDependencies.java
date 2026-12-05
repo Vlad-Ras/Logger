@@ -63,7 +63,7 @@ final class RecoveryPlayerDependencies {
     }
     void begin(List<Frontier> frontiers) {
         if(began)throw new IllegalStateException("Player dependency check already started");began=true;
-        if(ServerCaptureGuard.paused())throw new IllegalStateException("replay_player_transfer_capture_gap: запись событий сейчас приостановлена");
+        if(ServerCaptureGuard.hasOpenGap())throw new IllegalStateException("replay_player_transfer_capture_gap: сейчас есть открытый интервал пропуска захвата");
         var positions=new HashMap<Address,Frontier>();for(var frontier:frontiers)positions.put(new Address(frontier.dimension(),frontier.pos()),frontier);
         var unique=new HashMap<Long,PlayerBlockTransfer.Proof>();
         for(var proof:supplied) {

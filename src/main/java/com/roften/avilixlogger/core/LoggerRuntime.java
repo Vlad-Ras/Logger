@@ -63,15 +63,23 @@ public final class LoggerRuntime {
     public static String resumeCapture(){
         if(!com.roften.avilixlogger.auth.AuthCoreBridge.isAuthorized())return "AuthCore не разрешил работу Logger.";
         if(!LoggerConfig.isEnabled())return "Logger отключён в основной конфигурации.";
-        if(!ServerCaptureGuard.paused())return "Аварийной остановки захвата нет.";
-        var cpu=AsyncLogProcessor.queueStatistics();var events=ASYNC;var journal=PENDING;
-        if(cpu!=null&&cpu.outstanding()!=0||events!=null&&events.queueStatistics().outstanding()!=0||journal!=null&&journal.queueStatistics().outstanding()!=0)
-            return "Принятые записи ещё обрабатываются. Сначала освободите очереди; состояние видно в отчёте.";
-        var gap=ServerCaptureGuard.prepareResume();if(gap==null)return "Аварийной остановки захвата нет.";
-        if(events==null||!events.appendDiagnostic(captureGapEntry(gap)))return "Запись интервала пропуска пока не принята. Захват остаётся остановленным; повторите после освобождения очередей.";
+        var gap = ServerCaptureGuard.prepareResume();
+        if (gap == null) return "Открытого интервала пропуска нет.";
+        var events = ASYNC;
+        if (ServerCaptureGuard.paused()) {
+            var cpu = AsyncLogProcessor.queueStatistics();
+            var journal = PENDING;
+            if (cpu != null && cpu.outstanding() != 0 || events != null && events.queueStatistics().outstanding() != 0
+                    || journal != null && journal.queueStatistics().outstanding() != 0) {
+                return "Принятые записи ещё обрабатываются. Дождитесь разгрузки очередей.";
+            }
+        }
+        if (events == null || !events.appendDiagnostic(captureGapEntry(gap))) {
+            return "Запись интервала пропуска пока не принята. Повторите после разгрузки очереди.";
+        }
         ServerCaptureGuard.resume(gap);
-        java.util.concurrent.CompletableFuture.runAsync(()->AvilixLoggerMod.LOGGER.warn("[AvilixLogger] {}",ServerCaptureGuard.report()));
-        return "Захват возобновлён. Интервал пропуска будет сохранён отдельной записью журнала.\n"+ServerCaptureGuard.report();
+        java.util.concurrent.CompletableFuture.runAsync(() -> AvilixLoggerMod.LOGGER.warn("[AvilixLogger] {}", ServerCaptureGuard.report()));
+        return "Интервал пропуска передан на запись.\n" + ServerCaptureGuard.report();
     }
     public static boolean enqueueDiagnostic(LogEntry entry){
         if(entry==null||entry.type!=ActionType.LOGGER_DIAGNOSTIC||!"logger:diagnostic".equals(entry.source)||!LoggerConfig.isEnabled())return false;

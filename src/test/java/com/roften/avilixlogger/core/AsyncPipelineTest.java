@@ -65,6 +65,7 @@ public final class AsyncPipelineTest {
         RecoveryItemBalanceTest.run();
         RecoveryFluidBalanceTest.run();
         PlayerBlockTransferTest.run();
+        CartRecoveryReservationsTest.run();
         CaptureCoverageTest.run();
         CaptureMutationTest.run();
         EntityRecoveryTest.run();

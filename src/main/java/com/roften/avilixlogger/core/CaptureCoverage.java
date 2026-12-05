@@ -102,7 +102,7 @@ public final class CaptureCoverage {
             parts.put("proof-schema","player-block-coverage-2");
         } catch(Exception problem){parts.put("unavailable",problem.getClass().getName());complete=false;}
         var encoded=new StringBuilder();parts.forEach((key,value)->encoded.append(key.length()).append(':').append(key).append(value.length()).append(':').append(value));
-        return new Settings(hash(encoded.toString()),complete&&!ServerCaptureGuard.paused());
+        return new Settings(hash(encoded.toString()),complete&&!ServerCaptureGuard.hasOpenGap());
     }
     public static void verify(Path file,List<PlayerBlockTransfer.Proof> proofs) {
         if(proofs.isEmpty())return;

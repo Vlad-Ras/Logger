@@ -361,6 +361,46 @@ public final class RollbackEngine {
         return new PreparedRollback(blocks, List.of(), List.of(), Math.max(0, retained)+entityBuilder.estimatedBytes(), skips,entities,issues,transfers);
     }
 
+    static PreparedRollback limitPartialReplay(PreparedRollback prepared, String dimension, java.util.Set<BlockPos> rejected,
+                                                  java.util.function.Predicate<ReplayCheckpoint> independent) {
+        var blocks = new java.util.ArrayList<PreparedBlockSnapshot>();
+        var reasons = new java.util.HashMap<>(prepared.preparationSkips());
+        var issues = new java.util.ArrayList<>(prepared.preparationIssues());
+        // A missing chain can hide storage, inventory and entity dependencies.
+        // Partial replay admits simple vanilla blocks whose recorded states carry none of those dependencies.
+        for (var block : prepared.blocks()) {
+            BlockPos pos = block.pos();
+            if (!rejected.contains(pos) && java.util.Arrays.stream(net.minecraft.core.Direction.values())
+                    .noneMatch(direction -> rejected.contains(pos.relative(direction)))
+                    && !block.checkpoints().isEmpty()
+                    && block.checkpoints().stream().allMatch(independent)) {
+                blocks.add(block);
+            } else {
+                String reason = "replay_force_dependency";
+                reasons.merge(reason, 1, Integer::sum);
+                issues.add(new EntityReplayPlan.Issue(dimension, pos, null, 0, reason));
+            }
+        }
+        for (var entity : prepared.entityReplays()) {
+            String reason = "replay_force_linked_entity";
+            issues.add(new EntityReplayPlan.Issue(dimension, entity.pos(), entity.uuid(), entity.eventIds().getFirst(), reason));
+            reasons.merge(reason, 1, Integer::sum);
+        }
+        long bytes = prepared.estimatedBytes() + (issues.size() - prepared.preparationIssues().size()) * 192L;
+        return new PreparedRollback(blocks, List.of(), List.of(), bytes, reasons, List.of(), issues);
+    }
+
+    static boolean independentCheckpoint(ReplayCheckpoint checkpoint) {
+        if (checkpoint.be() != null || checkpoint.slots() != null) return false;
+        var id = net.minecraft.resources.ResourceLocation.tryParse(checkpoint.state().getString("Name"));
+        if (id == null || !"minecraft".equals(id.getNamespace())) return false;
+        var blocks = net.minecraft.core.registries.BuiltInRegistries.BLOCK;
+        if (!blocks.containsKey(id)) return false;
+        var block = blocks.get(id);
+        return (block.getClass() == net.minecraft.world.level.block.Block.class || block instanceof net.minecraft.world.level.block.AirBlock)
+                && block.getStateDefinition().getProperties().isEmpty();
+    }
+
     private static ReplayCheckpoint replayCheckpoint(String state, String be, String slots, ReplayCheckpoint fallback) {
         CompoundTag stateTag = state == null ? fallback == null ? null : fallback.state() : NbtSerde.fromSnbt(state);
         CompoundTag beTag = NbtSerde.fromSnbt(be), slotsTag = NbtSerde.fromSnbt(slots);

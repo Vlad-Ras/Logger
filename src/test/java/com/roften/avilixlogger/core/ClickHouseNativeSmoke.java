@@ -179,6 +179,7 @@ public final class ClickHouseNativeSmoke {
             db = new ClickHouseLogStorage();
             verifyClientReportRetention(db, endpoint, user, password, reportPlayer, offlineReportPlayer,
                     legacyReportPlayer, reportTime, report);
+            verifyClientReportHistory(db, reportTime, report);
             db.appendBatch("native-weapons-"+UUID.randomUUID(),weapons);
             db.appendBatch("native-setting-"+UUID.randomUUID(),List.of(setting));verifySetting(db,setting);
             db.appendBatch("native-interaction-"+UUID.randomUUID(),List.of(interaction));verifyInteraction(db,interaction);
@@ -430,6 +431,38 @@ public final class ClickHouseNativeSmoke {
         }
         System.out.println("AE2_CONFIGURATION_CLICKHOUSE_OK: minimal mode retains both full filter/upgrade/cell/setting states, components, exact long, actor/address, feed/ID and reopened connection");
     }
+    private static void verifyClientReportHistory(ClickHouseLogStorage db, Instant now,
+                                                  ClientReportPayloads.Report original) throws java.io.IOException {
+        UUID player = UUID.randomUUID();
+        String name = "ReportHistory";
+        var completeEmpty = new ClientReportPayloads.Report(0, List.of(), List.of(), false);
+        var partialEmpty = new ClientReportPayloads.Report(0, List.of(), List.of(), true);
+        db.storeClientReport(player, new ClickHouseLogStorage.ClientReport(name, now.minus(Duration.ofDays(9)), original));
+        db.storeClientReport(player, new ClickHouseLogStorage.ClientReport(name, now.minus(Duration.ofDays(8)), completeEmpty));
+        db.storeClientReport(player, new ClickHouseLogStorage.ClientReport(name, now.minusMillis(100), original));
+        db.storeClientReport(player, new ClickHouseLogStorage.ClientReport(name, now.minusMillis(80), partialEmpty));
+        var afterPartial = db.findClientReportHistory(null, name, 1, 12);
+        check(afterPartial.total() == 2 && afterPartial.changes().stream().noneMatch(change ->
+                change.type() == ClientReportHistory.Type.REMOVED), "Partial report implied removals or expired changes were exposed");
+        var removal = new ClickHouseLogStorage.ClientReport(name, now.minusMillis(60), completeEmpty);
+        db.storeClientReport(player, removal);
+        db.storeClientReport(player, removal);
+        check(db.findClientReportHistory(player, "OldName", 1, 12).total() == 4, "Report retry duplicated changes");
+        db.storeClientReport(player, new ClickHouseLogStorage.ClientReport(name, now.minusMillis(40), original));
+        var unchangedWithoutHashes = new ClientReportPayloads.Report(0,
+                original.mods().stream().map(mod -> new ClientReportPayloads.Mod(mod.id(), mod.version(), mod.displayName(), "")).toList(),
+                original.packs(), false);
+        db.storeClientReport(player, new ClickHouseLogStorage.ClientReport(name, now.minusMillis(20), unchangedWithoutHashes));
+        db.storeClientReport(player, new ClickHouseLogStorage.ClientReport(name, now, original));
+        var updated = db.findClientReportHistory(null, name, 1, 2);
+        check(updated.total() == 6 && updated.changes().stream().allMatch(change ->
+                change.type() == ClientReportHistory.Type.RETURNED), "A reappearing resource or missing hash was classified incorrectly");
+        var removed = db.findClientReportHistory(player, name, 2, 2);
+        check(removed.changes().stream().allMatch(change -> change.type() == ClientReportHistory.Type.REMOVED
+                && change.before() != null), "Report history lost the removed entries");
+        System.out.println("CLIENT_REPORT_WEEKLY_HISTORY_OK");
+    }
+
     private static void verifyClientReportRetention(ClickHouseLogStorage db, String endpoint, String user, String password,
                                                     UUID player, UUID offlinePlayer, UUID legacyPlayer, Instant time,
                                                     ClientReportPayloads.Report report) throws Exception {

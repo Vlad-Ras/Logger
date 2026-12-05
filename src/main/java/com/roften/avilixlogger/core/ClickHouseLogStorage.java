@@ -138,6 +138,8 @@ public final class ClickHouseLogStorage implements HealthAwareLogStorage, BatchL
     private final String detailMode;
     private final boolean addSkippingIndexes;
     private final Object clientReportSchemaLock = new Object();
+    private final Object[] clientReportWriteLocks = java.util.stream.IntStream.range(0, 64)
+            .mapToObj(index -> new Object()).toArray();
     private volatile boolean clientReportSchemaReady;
 
     public record ClientReport(String playerName, Instant receivedAt, ClientReportPayloads.Report report) {}
@@ -220,6 +222,7 @@ public final class ClickHouseLogStorage implements HealthAwareLogStorage, BatchL
             execute("CREATE TABLE IF NOT EXISTS " + latest + " ("
                     + "player_uuid UUID, player_name String, received_ms UInt64, payload String) "
                     + "ENGINE = ReplacingMergeTree(received_ms) ORDER BY player_uuid", timeoutSec());
+            execute("ALTER TABLE " + latest + " ADD COLUMN IF NOT EXISTS history_payload String DEFAULT ''", timeoutSec());
             String legacy = quoteIdent(database) + "." + quoteIdent(tablePrefix + "_client_reports");
             if (execute("EXISTS TABLE " + legacy + " FORMAT TabSeparated", timeoutSec()).strip().equals("1")) {
                 // Recover the latest row still on disk for each player, including after a partial migration.
@@ -234,30 +237,63 @@ public final class ClickHouseLogStorage implements HealthAwareLogStorage, BatchL
         }
     }
 
-    /** Dedicated acknowledged insert, independent of the event feed and its retention. */
+    /** Snapshot and change history are acknowledged in one insert. Report workers serialize per player. */
     public void storeClientReport(UUID player, ClientReport snapshot) throws IOException {
         ensureClientReportSchema();
-        JsonObject row = new JsonObject();
-        row.addProperty("player_uuid", player.toString());
-        row.addProperty("player_name", snapshot.playerName());
-        row.addProperty("received_ms", snapshot.receivedAt().toEpochMilli());
-        row.addProperty("payload", encodeClientReport(snapshot.report()));
-        execute("INSERT INTO " + clientReportTable()
-                + " SETTINGS async_insert=0 FORMAT JSONEachRow\n" + row + "\n", timeoutSec());
+        var lock = clientReportWriteLocks[Math.floorMod(player.hashCode(), clientReportWriteLocks.length)];
+        synchronized (lock) {
+            var previous = readClientReportRow(player, null, true);
+            long time = snapshot.receivedAt().toEpochMilli();
+            // The same version is safe to retry after an uncertain ACK. A late hash result
+            // from an earlier session must never replace a report from a later login.
+            if (previous != null && getRequiredLong(previous, "received_ms") >= time) return;
+            var history = new JsonObject();
+            if (previous != null) {
+                ClientReportHistory.update(history, snapshot.report(), decodeClientReportHistory(previous),
+                        decodeClientReport(getString(previous, "payload")), time);
+            }
+            JsonObject row = new JsonObject();
+            row.addProperty("player_uuid", player.toString());
+            row.addProperty("player_name", snapshot.playerName());
+            row.addProperty("received_ms", time);
+            row.addProperty("payload", encodeClientReport(snapshot.report()));
+            row.addProperty("history_payload", history.toString());
+            execute("INSERT INTO " + clientReportTable()
+                    + " SETTINGS async_insert=0 FORMAT JSONEachRow\n" + row + "\n", timeoutSec());
+        }
     }
 
     /** The last confirmed report remains available while the player is offline. */
     public ClientReport findClientReport(UUID player, String nickname) throws IOException {
+        var row = readClientReportRow(player, nickname, false);
+        if (row == null) return null;
+        return new ClientReport(getString(row, "player_name"), Instant.ofEpochMilli(getRequiredLong(row, "received_ms")),
+                decodeClientReport(getString(row, "payload")));
+    }
+
+    public ClientReportHistory.Page findClientReportHistory(UUID player, String nickname, int page, int pageSize) throws IOException {
+        var row = readClientReportRow(player, nickname, true);
+        if (row == null) return null;
+        return ClientReportHistory.page(getString(row, "player_name"), decodeClientReportHistory(row),
+                System.currentTimeMillis(), (page - 1) * pageSize, pageSize);
+    }
+
+    private JsonObject readClientReportRow(UUID player, String nickname, boolean withHistory) throws IOException {
         ensureClientReportSchema();
         String match = player != null ? "player_uuid = toUUID(" + sqlString(player.toString()) + ")"
                 : "lowerUTF8(player_name) = " + sqlString(nickname.toLowerCase(Locale.ROOT));
-        String response = execute("SELECT player_name, received_ms, payload FROM " + clientReportTable()
+        String cols = withHistory ? "player_name, received_ms, payload, history_payload" : "player_name, received_ms, payload";
+        String response = execute("SELECT " + cols + " FROM " + clientReportTable()
                 + " FINAL WHERE " + match + " ORDER BY received_ms DESC LIMIT 1"
                 + " SETTINGS optimize_move_to_prewhere_if_final = 0 FORMAT JSONEachRow", timeoutSec());
-        if (response.isBlank()) return null;
-        JsonObject row = JsonParser.parseString(response).getAsJsonObject();
-        return new ClientReport(getString(row, "player_name"), Instant.ofEpochMilli(getRequiredLong(row, "received_ms")),
-                decodeClientReport(getString(row, "payload")));
+        return response.isBlank() ? null : JsonParser.parseString(response).getAsJsonObject();
+    }
+
+    private static JsonObject decodeClientReportHistory(JsonObject row) {
+        String history = getString(row, "history_payload");
+        if (history.isEmpty()) return new JsonObject();
+        if (history.length() > 2 * 1024 * 1024) throw new IllegalArgumentException("Stored client report history exceeds its size limit");
+        return JsonParser.parseString(history).getAsJsonObject();
     }
 
     private static String encodeClientReport(ClientReportPayloads.Report report) {

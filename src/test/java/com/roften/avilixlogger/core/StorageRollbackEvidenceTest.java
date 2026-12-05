@@ -67,6 +67,18 @@ final class StorageRollbackEvidenceTest {
             check(filteredByType.blocks().isEmpty() && filteredByType.preparationSkips().get("replay_filtered_chain") == 1
                     && filteredByType.preparationIssues().getFirst().recordId() == removal.id,
                     "type filter hid a linked removal");
+            var safe = first.copyForQueue();
+            safe.id = 3;
+            safe.x = 40;
+            var adjacent = first.copyForQueue();
+            adjacent.id = 4;
+            adjacent.x = 1;
+            var mixed = RollbackEngine.prepareBlockReplay(fixture(List.of(first, outsider, safe, adjacent)), plan, scope, () -> false);
+            var partial = RollbackEngine.limitPartialReplay(mixed, scope.dimension(), Set.of(BlockPos.ZERO),
+                    collected -> collected.be() == null && collected.slots() == null);
+            check(partial.blocks().size() == 1 && partial.blocks().getFirst().pos().getX() == 40
+                    && partial.preparationSkips().containsKey("replay_filtered_chain")
+                    && partial.preparationSkips().containsKey("replay_force_dependency"), "Partial replay changed a linked position");
             var allSources = RollbackPlanManager.save(owner, plan.targetTs(), plan.cutoffTs(), null, null, plan.scopes(), true);
             var retried = RollbackEngine.prepareBlockReplay(fixture(List.of(first, outsider)), allSources, scope, () -> false);
             check(retried.preparationSkips().isEmpty() && retried.blocks().size() == 1

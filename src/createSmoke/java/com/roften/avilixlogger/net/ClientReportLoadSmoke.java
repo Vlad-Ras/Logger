@@ -36,7 +36,7 @@ public final class ClientReportLoadSmoke {
         checkHashPackets(server);
         checkReportIoIsolation();
         checkReplyReplacement(server);
-        checkDailyLimit(server);
+        checkAlertSettings(server);
         checkStructuredReport(server);
         checkConsoleStatus(server, report);
         var inbound = new RegistryFriendlyByteBuf(Unpooled.buffer(), server.registryAccess());
@@ -227,49 +227,30 @@ public final class ClientReportLoadSmoke {
         }
     }
 
-    private static void checkDailyLimit(MinecraftServer server) {
-        long now = System.currentTimeMillis();
-        long day = java.time.Duration.ofHours(24).toMillis();
-        var data = LoggerServerData.load(new CompoundTag(), server.registryAccess());
+    private static void checkAlertSettings(MinecraftServer server) {
         UUID target = UUID.randomUUID();
+        var legacy = new CompoundTag();
+        var legacyEntries = new net.minecraft.nbt.ListTag();
+        var legacyEntry = new CompoundTag();
+        legacyEntry.putUUID("player", target);
+        legacyEntry.putLong("until", System.currentTimeMillis() + java.time.Duration.ofHours(24).toMillis());
+        legacyEntries.add(legacyEntry);
+        legacy.put("clientReportSuccessUntil", legacyEntries);
+        legacy.put("clientReportCooldowns", legacyEntries.copy());
+        var data = LoggerServerData.load(legacy, server.registryAccess());
         if (data.clientReportAlerts(target)) throw new AssertionError("Report alerts must be disabled by default");
         data.setClientReportAlerts(target, true);
-        if (data.nextClientReportAt(target, now) != 0
-                || data.nextClientReportAt(target, now + 1) != 0) {
-            throw new AssertionError("Unconfirmed collection must not reserve the daily interval");
+        var saved = data.save(legacy.copy(), server.registryAccess());
+        if (saved.contains("clientReportSuccessUntil") || saved.contains("clientReportCooldowns")) {
+            throw new AssertionError("Daily client report cooldown must not survive migration");
         }
-        // An interrupted collection never blocks the next login or retry.
-        var failedRestored = LoggerServerData.load(data.save(new CompoundTag(), server.registryAccess()), server.registryAccess());
-        if (failedRestored.nextClientReportAt(target, now + 1) != 0) {
-            throw new AssertionError("Failed report was persisted as a success");
-        }
-        data.markClientReportSaved(target, now);
-        if (data.nextClientReportAt(target, now + 1) != now + day) {
-            throw new AssertionError("Confirmed collection must advance the daily interval");
-        }
-        var restored = LoggerServerData.load(data.save(new CompoundTag(), server.registryAccess()), server.registryAccess());
+        var restored = LoggerServerData.load(saved, server.registryAccess());
         if (!restored.clientReportAlerts(target)) throw new AssertionError("Report alert subscription lost on reload");
         restored.setClientReportAlerts(target, false);
         if (LoggerServerData.load(restored.save(new CompoundTag(), server.registryAccess()), server.registryAccess()).clientReportAlerts(target)) {
             throw new AssertionError("Disabling report alerts was not saved");
         }
-        if (restored.nextClientReportAt(target, now + day - 1) != now + day
-                || restored.nextClientReportAt(target, now + day) != 0) {
-            throw new AssertionError("Daily report success interval did not survive world save and reload");
-        }
-        // 2.1.33 persisted request reservations as if the client had responded.
-        // Ignore this legacy field when upgrading, then allow immediate collection.
-        var legacy = new CompoundTag();
-        var legacyEntries = new net.minecraft.nbt.ListTag();
-        var legacyEntry = new CompoundTag();
-        legacyEntry.putUUID("player", target);
-        legacyEntry.putLong("until", now + day);
-        legacyEntries.add(legacyEntry);
-        legacy.put("clientReportCooldowns", legacyEntries);
-        if (LoggerServerData.load(legacy, server.registryAccess()).nextClientReportAt(target, now) != 0) {
-            throw new AssertionError("Old failed-request cooldown should not survive migration");
-        }
-        System.out.println("CLIENT_REPORT_DAILY_LIMIT_OK: acknowledged-only interval, failed request retry and migration");
+        System.out.println("CLIENT_REPORT_SESSION_SETTINGS_OK: legacy cooldowns removed, subscriptions preserved");
     }
 
     private static void checkStructuredReport(MinecraftServer server) {

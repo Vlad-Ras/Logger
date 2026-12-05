@@ -94,11 +94,12 @@ public final class Ae2Audit {
         Origin origin = origin(machine);
         BlockEntity machineBlock = origin == null ? null : origin.block();
         if (player == null && machineBlock == null) return null;
-        ServerLevel level;
-        if (machineBlock != null) level = machineBlock.getLevel() instanceof ServerLevel sl ? sl : null;
-        else level = player != null && player.level() instanceof ServerLevel sl ? sl : null;
+        BlockEntity target = machineBlock;
+        if (target == null && player.containerMenu instanceof AEBaseMenu menu) target = blockTarget(menu);
+        ServerLevel level = target != null ? target.getLevel() instanceof ServerLevel hostLevel ? hostLevel : null
+                : player.serverLevel();
         if (level == null || level.getServer() != server) return null;
-        BlockPos pos = machineBlock == null ? targetPos(player) : machineBlock.getBlockPos();
+        BlockPos pos = target == null ? null : target.getBlockPos();
         LogEntry row = entry(level, pos, player, insert ? ActionType.ME_PUT : ActionType.ME_TAKE,
                 "ae2:" + (origin == null ? "terminal" : origin.name()));
         var type = key.getType();
@@ -137,27 +138,22 @@ public final class Ae2Audit {
         return new Origin(null, machine.getClass().getSimpleName());
     }
 
-    private static BlockPos targetPos(ServerPlayer player) {
-        return targetPos(player.containerMenu instanceof AEBaseMenu menu ? menu : null, player);
-    }
-
-    private static BlockPos targetPos(AEBaseMenu menu, ServerPlayer player) {
-        if (menu != null) {
-            Object target = menu.getTarget();
-            if (target instanceof BlockEntity be) return be.getBlockPos();
-            if (target instanceof AEBasePart part && part.getBlockEntity() != null)
-                return part.getBlockEntity().getBlockPos();
-        }
-        return player.blockPosition(); // Wireless/portable terminal has no fixed world position.
+    private static BlockEntity blockTarget(AEBaseMenu menu) {
+        Object target = menu.getTarget();
+        if (target instanceof BlockEntity block) return block;
+        if (target instanceof AEBasePart part) return part.getBlockEntity();
+        return null;
     }
 
     private static LogEntry entry(ServerLevel level, BlockPos pos, ServerPlayer player, ActionType type, String source) {
         LogEntry e = new LogEntry();
         e.ts = System.currentTimeMillis();
-        e.dim = level.dimension().location().toString();
-        e.x = pos.getX();
-        e.y = pos.getY();
-        e.z = pos.getZ();
+        e.dim = pos == null ? "*" : level.dimension().location().toString();
+        if (pos != null) {
+            e.x = pos.getX();
+            e.y = pos.getY();
+            e.z = pos.getZ();
+        }
         e.type = type;
         e.source = source;
         if (player != null) {
@@ -257,7 +253,7 @@ public final class Ae2Audit {
     public static String menuAddress(AEBaseMenu menu) {
         if (!onServerThread(menu)) return null;
         var target = menuTarget(menu, (ServerPlayer)menu.getPlayer());
-        return target == null ? null : target.level().dimension().location() + "@" + target.pos().getX() + ',' + target.pos().getY() + ',' + target.pos().getZ();
+        return target == null || target.pos() == null ? null : target.level().dimension().location() + "@" + target.pos().getX() + ',' + target.pos().getY() + ',' + target.pos().getZ();
     }
 
     /** The inspector collector never appends; production must still pass enabled(). */
@@ -268,12 +264,11 @@ public final class Ae2Audit {
         physicalChange(new MenuTarget(level, host.getBlockPos()), player, source, before, after, collector);
     }
     private static MenuTarget menuTarget(AEBaseMenu menu, ServerPlayer player) {
-        Object host = menu.getTarget();
-        BlockEntity be = host instanceof BlockEntity block ? block : host instanceof AEBasePart part ? part.getBlockEntity() : null;
+        BlockEntity be = blockTarget(menu);
         ServerLevel level = be == null ? player.level() instanceof ServerLevel sl ? sl : null
                 : be.getLevel() instanceof ServerLevel sl ? sl : null;
         if (level == null || !level.getServer().isSameThread()) return null;
-        return new MenuTarget(level, be == null ? player.blockPosition() : be.getBlockPos());
+        return new MenuTarget(level, be == null ? null : be.getBlockPos());
     }
 
     /** Production emits each detached row immediately, before serializing the next slot's pair. */

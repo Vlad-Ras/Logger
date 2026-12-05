@@ -1245,6 +1245,7 @@ public final class LogViewerScreen extends LoggerScreen {
     private void copySelectedXYZ() {
         if (selected < 0 || selected >= rows.size()) return;
         LogRow r = rows.get(selected);
+        if ("*".equals(r.dim())) return;
         String xyz = r.x() + " " + r.y() + " " + r.z();
         Minecraft mc = Minecraft.getInstance();
         if (mc != null && mc.keyboardHandler != null) {

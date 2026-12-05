@@ -7,6 +7,8 @@ import com.roften.avilixlogger.LoggerConfig;
 import com.roften.avilixlogger.auth.AuthCoreBridge;
 import com.roften.avilixlogger.core.ActionType;
 import com.roften.avilixlogger.core.ClickHouseLogStorage;
+import com.roften.avilixlogger.core.ClientReportHistory;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.roften.avilixlogger.core.LogQuery;
 import com.roften.avilixlogger.core.LoggerRuntime;
 import com.roften.avilixlogger.core.LoggerServerData;
@@ -68,11 +70,13 @@ public final class ClientReportNetwork {
     }
     private static final Map<UUID, Long> LAST_MANUAL_REQUEST = new HashMap<>();
     private static final Map<UUID, Long> AUTO_RETRY_AT = new HashMap<>();
+    private static final Map<UUID, ServerGamePacketListenerImpl> SAVED_SESSIONS = new HashMap<>();
     private static final Map<UUID, Object> COMMAND_QUERIES = new HashMap<>();
     public static final String ALERT_PERMISSION = "avilixlogger.clientaudit.alerts";
     private static final java.util.ArrayDeque<AuditAlert> ALERTS = new java.util.ArrayDeque<>();
     private static final Pattern PACK_SEPARATORS = Pattern.compile("[_\\s-]+");
     private static long lastId;
+    private static long lastReportTime;
     private static Boolean enabledOverride;
     private static int automaticCursor;
     private static long reportGeneration;
@@ -120,7 +124,13 @@ public final class ClientReportNetwork {
                 .then(Commands.argument("player", StringArgumentType.word())
                         .executes(ctx -> request(StringArgumentType.getString(ctx, "player"), new Reply(ctx.getSource(), null)))
                         .then(Commands.literal("cached")
-                                .executes(ctx -> cached(StringArgumentType.getString(ctx, "player"), new Reply(ctx.getSource(), null)))));
+                                .executes(ctx -> cached(StringArgumentType.getString(ctx, "player"), new Reply(ctx.getSource(), null))))
+                        .then(Commands.literal("history")
+                                .requires(source -> source.getEntity() instanceof ServerPlayer)
+                                .executes(ctx -> history(ctx.getSource(), StringArgumentType.getString(ctx, "player"), 1))
+                                .then(Commands.argument("page", IntegerArgumentType.integer(1, 256))
+                                        .executes(ctx -> history(ctx.getSource(), StringArgumentType.getString(ctx, "player"),
+                                                IntegerArgumentType.getInteger(ctx, "page"))))));
     }
 
     public static LiteralArgumentBuilder<CommandSourceStack> cacheCommand() {
@@ -212,6 +222,7 @@ public final class ClientReportNetwork {
         COMMAND_QUERIES.remove(uuid);
         LAST_MANUAL_REQUEST.remove(uuid);
         AUTO_RETRY_AT.remove(uuid);
+        SAVED_SESSIONS.remove(uuid, player.connection);
         if (pending != null) notifyRequester(pending.reply(), name(player) + " вышел до получения отчёта.");
     }
 
@@ -220,6 +231,7 @@ public final class ClientReportNetwork {
         automaticCursor = 0;
         LAST_MANUAL_REQUEST.clear();
         AUTO_RETRY_AT.clear();
+        SAVED_SESSIONS.clear();
         ALERTS.clear();
         clearReports();
     }
@@ -266,7 +278,9 @@ public final class ClientReportNetwork {
             // Keep the request in-flight until ClickHouse acknowledges it. Without this,
             // the once-a-second auto scanner can start duplicate collections during I/O.
             PENDING.put(uuid, new Pending(pending.id(), pending.connection(), pending.reply(), true));
-            var snapshot = new ClickHouseLogStorage.ClientReport(name(player), Instant.now(), report);
+            // Reserve room for the hash supplement even if two reports arrive in the same millisecond.
+            lastReportTime = Math.max(System.currentTimeMillis(), lastReportTime + 2);
+            var snapshot = new ClickHouseLogStorage.ClientReport(name(player), Instant.ofEpochMilli(lastReportTime), report);
             if (player.connection.hasChannel(ClientReportHashesPayload.TYPE)) {
                 if (!HASH_COLLECTIONS.containsKey(uuid) && HASH_COLLECTIONS.size() >= MAX_HASH_COLLECTIONS)
                     HASH_COLLECTIONS.remove(HASH_COLLECTIONS.keySet().iterator().next());
@@ -318,7 +332,7 @@ public final class ClientReportNetwork {
                         return;
                     }
                     AUTO_RETRY_AT.remove(playerId);
-                    LoggerServerData.get(server.overworld()).markClientReportSaved(playerId, System.currentTimeMillis());
+                    SAVED_SESSIONS.put(playerId, request.connection());
                     var hashes = HASH_COLLECTIONS.get(playerId);
                     if (current.reply() != null && canDeliver(current.reply().source())) current.reply().report(
                             hashes == null ? snapshot : hashes.visible(), matches,
@@ -412,7 +426,7 @@ public final class ClientReportNetwork {
                     if (acknowledged) {
                         if (!collection.baseAcknowledged) {
                             AUTO_RETRY_AT.remove(id);
-                            LoggerServerData.get(server.overworld()).markClientReportSaved(id, System.currentTimeMillis());
+                            SAVED_SESSIONS.put(id, collection.request.connection());
                             notifyMatches(server, collection.enriched.playerName(), collection.matches);
                         }
                         if (collection.reply != null && canDeliver(collection.reply.source())) collection.reply.report(
@@ -489,8 +503,9 @@ public final class ClientReportNetwork {
         var server = reply.source().getServer();
         var target = server.getPlayerList().getPlayerByName(playerName);
         if (target == null) return cached(playerName, reply);
-        if (PENDING.containsKey(target.getUUID()) || LoggerServerData.get(server.overworld())
-                .nextClientReportAt(target.getUUID(), System.currentTimeMillis()) == 0) return requestOnline(target, reply);
+        if (PENDING.containsKey(target.getUUID()) || SAVED_SESSIONS.get(target.getUUID()) != target.connection) {
+            return requestOnline(target, reply);
+        }
         return cached(playerName, reply);
     }
 
@@ -523,11 +538,12 @@ public final class ClientReportNetwork {
     }
 
     private static int requestOnline(ServerPlayer target, Reply reply) {
+        UUID uuid = target.getUUID();
+        if (reply == null && SAVED_SESSIONS.get(uuid) == target.connection) return 0;
         if (!target.connection.hasChannel(ClientReportPayloads.Request.TYPE)
                 || !target.connection.hasChannel(ClientReportPayloads.Report.TYPE)) {
             return feedback(reply, "Клиент " + name(target) + " не поддерживает отчёты.", true);
         }
-        UUID uuid = target.getUUID();
         var existing = PENDING.get(uuid);
         if (existing != null) return joinPending(target, existing, reply);
 
@@ -541,14 +557,8 @@ public final class ClientReportNetwork {
         var server = target.getServer();
         // Automatic joins retry in the bounded scanner after storage warmup, without rehashing clients while DB is down.
         // An explicit manual request still delivers inventory independently of persistence.
-        if (reply == null && LoggerRuntime.clientReportStorage() == null) return 0;
-        // Manual refresh is independent of the automatic 24h interval.
-        // Never reserve a day BEFORE we have a confirmed report.
-        if (reply == null) {
-            long now = System.currentTimeMillis();
-            if (LoggerServerData.get(server.overworld()).nextClientReportAt(uuid, now) != 0
-                    || AUTO_RETRY_AT.getOrDefault(uuid, 0L) > now) return 0;
-        }
+        if (reply == null && (LoggerRuntime.clientReportStorage() == null
+                || AUTO_RETRY_AT.getOrDefault(uuid, 0L) > System.currentTimeMillis())) return 0;
 
         long id = ++lastId;
         HASH_COLLECTIONS.remove(uuid);
@@ -601,6 +611,84 @@ public final class ClientReportNetwork {
         } catch (RejectedExecutionException busy) {
             return feedback(reply, "Очередь отчётов занята. Повторите запрос позже.", true);
         }
+    }
+
+    private static int history(CommandSourceStack source, String playerName, int page) {
+        var reply = new Reply(source, null);
+        if (!ready(playerName, reply)) return 0;
+        var storage = LoggerRuntime.clientReportStorage();
+        if (storage == null) return feedback(reply, "ClickHouse ещё недоступен. Повторите запрос позже.", true);
+        var server = source.getServer();
+        var online = server.getPlayerList().getPlayerByName(playerName);
+        UUID playerId = online == null ? null : online.getUUID();
+        long generation = reportGeneration;
+        int pageSize = 12;
+        try {
+            LoggerNetwork.executeClientReportRead(() -> {
+                try {
+                    var history = storage.findClientReportHistory(playerId, playerName, page, pageSize);
+                    server.execute(() -> {
+                        if (generation != reportGeneration || !enabled() || !LoggerConfig.isEnabled() || !canDeliver(source)) return;
+                        if (history == null) {
+                            feedback(reply, "Нет сохранённого отчёта игрока " + playerName + ".", true);
+                            return;
+                        }
+                        writeHistory(source, playerName, page, pageSize, history);
+                    });
+                } catch (IOException | RuntimeException failure) {
+                    server.execute(() -> {
+                        if (generation == reportGeneration && enabled() && LoggerConfig.isEnabled()) {
+                            notifyRequester(reply, "Историю отчёта не удалось прочитать из ClickHouse.");
+                        }
+                    });
+                }
+            });
+            return feedback(reply, "Загружаю историю отчёта…", false);
+        } catch (RejectedExecutionException busy) {
+            return feedback(reply, "Очередь отчётов занята. Повторите запрос позже.", true);
+        }
+    }
+
+    private static void writeHistory(CommandSourceStack source, String nickname, int page, int pageSize,
+                                     ClientReportHistory.Page history) {
+        int pages = Math.max(1, Math.ceilDiv(history.total(), pageSize));
+        source.sendSystemMessage(Component.literal("История " + history.player() + " за 7 суток · " + page + "/" + pages));
+        if (history.truncated()) source.sendSystemMessage(Component.literal("Достигнут лимит истории. Часть ранних изменений недоступна."));
+        if (history.total() == 0) source.sendSystemMessage(Component.literal("Изменений за последние семь суток нет."));
+        if (page > pages) source.sendSystemMessage(Component.literal("Такой страницы нет."));
+        for (var change : history.changes()) {
+            String time = REPORT_TIME.format(Instant.ofEpochMilli(change.detectedAt()).atZone(ZoneId.systemDefault()));
+            String kind = change.item().kind() == ClientReportHistory.Kind.MOD ? "мод" : "ресурс-пак";
+            String type = switch (change.type()) {
+                case ADDED -> "обнаружен";
+                case REMOVED -> "отсутствует";
+                case RETURNED -> "снова обнаружен";
+                case UPDATED -> "изменился";
+            };
+            var line = Component.literal(time + " · " + kind + " " + change.item().id() + " · " + type);
+            String before = historyVersion(change.before());
+            String after = historyVersion(change.after());
+            if (!before.isEmpty() || !after.isEmpty()) {
+                String details = before.isEmpty() ? after : after.isEmpty() ? before : before + " → " + after;
+                line.withStyle(style -> style.withHoverEvent(new net.minecraft.network.chat.HoverEvent(
+                        net.minecraft.network.chat.HoverEvent.Action.SHOW_TEXT, Component.literal(details))));
+            }
+            source.sendSystemMessage(line);
+        }
+        if (page > 1) sendHistoryLink(source, nickname, Math.min(page - 1, pages), "Предыдущая");
+        if (page < pages) sendHistoryLink(source, nickname, page + 1, "Следующая");
+    }
+
+    private static String historyVersion(ClientReportHistory.Version version) {
+        if (version == null) return "";
+        return version.hash().isEmpty() ? version.name()
+                : version.name() + (version.name().isEmpty() ? "" : " · ") + "SHA-256 " + version.hash();
+    }
+
+    private static void sendHistoryLink(CommandSourceStack source, String nickname, int page, String label) {
+        source.sendSystemMessage(Component.literal("[" + label + "]").withStyle(style -> style
+                .withColor(ChatFormatting.AQUA).withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND,
+                        "/log client-report " + nickname + " history " + page))));
     }
 
     private static boolean ready(String playerName, Reply reply) {

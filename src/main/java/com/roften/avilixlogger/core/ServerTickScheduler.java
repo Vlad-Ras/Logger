@@ -22,9 +22,9 @@ public final class ServerTickScheduler {
             com.roften.avilixlogger.net.ClientReportNetwork.checkConnectedPlayer(event.getServer());
             com.roften.avilixlogger.net.ServerLogNetwork.expire(event.getServer());
         }
-        if (event.getServer().getTickCount() % 20 == 0 && ServerCaptureGuard.paused()) {
+        if (event.getServer().getTickCount() % 20 == 0 && ServerCaptureGuard.hasOpenGap()) {
             LoggerRuntime.autoResumeCapture();
-            if (!ServerCaptureGuard.paused()) com.roften.avilixlogger.net.LoggerNetwork.broadcastCaptureHealth(event.getServer());
+            if (!ServerCaptureGuard.hasOpenGap()) com.roften.avilixlogger.net.LoggerNetwork.broadcastCaptureHealth(event.getServer());
         }
         Tasks tasks = SERVERS.get(event.getServer());
         if (tasks != null) tasks.runDue(event.getServer().getTickCount());

@@ -129,6 +129,7 @@ public final class RollbackCoordinator {
                 try {
                     if (!storage.awaitVisible(System.nanoTime() + TimeUnit.SECONDS.toNanos(30)))
                         throw new IllegalStateException("Журнал ещё не сохранён полностью. Повторите предпросмотр после записи очереди.");
+                    if (plan.replay()) checkCaptureGaps(storage, plan);
                     List<PreparedScope> scopes = new ArrayList<>(plan.scopes().size());
                     RollbackReport preview = new RollbackReport();
                     boolean collectMarkers = !apply && plan.previewBounds() != null;
@@ -148,17 +149,34 @@ public final class RollbackCoordinator {
                             throw new IllegalStateException("план превышает "
                                     + (maxPreparedBytes / (1024L * 1024L)) + " MiB; сузьте область или период");
                         }
-                        if (!apply) {
-                            if (collectMarkers) collectBlockMarkers(prepared, preview);
-                            preview.merge(RollbackEngine.previewPrepared(prepared, collectMarkers ? entry -> addEntityMarker(preview, entry) : null));
+                    }
+                    if (plan.partialReplay() && scopes.stream().anyMatch(scope -> !scope.rollback().preparationSkips().isEmpty())) {
+                        var excluded = new java.util.HashMap<String, java.util.Set<BlockPos>>();
+                        for (var scope : scopes) {
+                            var positions = excluded.computeIfAbsent(scope.dimension(), ignored -> new java.util.HashSet<>());
+                            for (var issue : scope.rollback().preparationIssues()) positions.add(issue.pos());
                         }
+                        for (int i = 0; i < scopes.size(); i++) {
+                            var scope = scopes.get(i);
+                            var limited = RollbackEngine.limitPartialReplay(scope.rollback(), scope.dimension(),
+                                    excluded.get(scope.dimension()), RollbackEngine::independentCheckpoint);
+                            totalPreparedBytes += limited.estimatedBytes() - scope.rollback().estimatedBytes();
+                            if (totalPreparedBytes > maxPreparedBytes) throw new IllegalStateException("Диагностика частичного плана превышает лимит памяти.");
+                            scopes.set(i, new PreparedScope(scope.dimension(), limited));
+                        }
+                    }
+                    if (!apply) for (var scope : scopes) {
+                        var prepared = scope.rollback();
+                        if (collectMarkers) collectBlockMarkers(prepared, preview);
+                        preview.merge(RollbackEngine.previewPrepared(prepared, collectMarkers ? entry -> addEntityMarker(preview, entry) : null));
                     }
                     if (collectMarkers) preview.previewMarkers = List.copyOf(preview.previewMarkers);
                     server.execute(() -> {
                         if (next.cancelled || !PREPARATIONS.remove(playerId, next)) return;
                         if (!apply) {
                             if (RollbackPlanManager.getValid(playerId) != plan) return;
-                            if (plan.replay() && preview.skipped == 0) {
+                            boolean hasTargets = scopes.stream().anyMatch(scope -> scope.rollback().operationCount() != 0);
+                            if (plan.replay() && hasTargets && (preview.skipped == 0 || plan.partialReplay())) {
                                 if (active != null || CartAuditContext.rollbackActive) {
                                     onError.accept("Другая операция проверяет или изменяет мир. Повторите предпросмотр после её завершения.");
                                     return;
@@ -201,6 +219,30 @@ public final class RollbackCoordinator {
         } catch (RejectedExecutionException rejected) {
             PREPARATIONS.remove(playerId, next);
             onError.accept("Очередь подготовки откатов занята. Повторите команду позже.");
+        }
+    }
+
+    private static void checkCaptureGaps(LogStorage storage, RollbackPlanManager.Plan plan) {
+        var open = ServerCaptureGuard.active();
+        if (open != null && open.since() <= plan.cutoffTs()) {
+            throw new IllegalStateException("Период пересекается с открытым пропуском записи Logger.");
+        }
+        var query = new LogQuery();
+        query.dim = "*";
+        query.type = ActionType.CAPTURE_GAP;
+        query.sinceTs = plan.targetTs();
+        query.untilTs = Long.MAX_VALUE;
+        query.limit = 1;
+        query.chronological = true;
+        query.requireDetails = true;
+        query.debugSource = "block_replay_capture_gap";
+        var rows = storage.query(query);
+        if (!rows.isEmpty()) {
+            var gap = NbtSerde.fromSnbt(rows.getFirst().beAfter);
+            if (gap == null || !gap.contains("Since", net.minecraft.nbt.Tag.TAG_LONG)
+                    || gap.getLong("Since") <= plan.cutoffTs()) {
+                throw new IllegalStateException("Период пересекается с пропуском записи Logger. Уточните начало или конец периода.");
+            }
         }
     }
 
@@ -422,7 +464,7 @@ public final class RollbackCoordinator {
                 var playerTransfers=new ArrayList<PlayerBlockTransfer.Proof>();
                 long preparedBytes=0;
                 for (var scope:scopes) {
-                    if (!scope.rollback().preparationSkips().isEmpty()) throw new IllegalStateException(
+                    if (!plan.partialReplay() && !scope.rollback().preparationSkips().isEmpty()) throw new IllegalStateException(
                             "Полное восстановление не начато: история содержит пропуски " + scope.rollback().preparationSkips());
                     var level=resolveLevel(server,scope.dimension());
                     if (level==null) throw new IllegalStateException("Измерение недоступно: "+scope.dimension());

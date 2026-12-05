@@ -28,6 +28,24 @@ public final class CartCommands {
                 .then(argument("entry",LongArgumentType.longArg(1)).executes(c->{recover(c.getSource(),StringArgumentType.getString(c,"id"),LongArgumentType.getLong(c,"entry"));return 1;}))))
             .then(literal("confirm-recovery").requires(s->PermissionUtil.has(s,"avilixlogger.command.rollback",2))
                 .then(argument("id",StringArgumentType.word()).then(argument("entry",LongArgumentType.longArg(1)).executes(c->{UUID id=parse(c.getSource(),StringArgumentType.getString(c,"id"));if(id!=null)CartItemRecovery.confirm(c.getSource(),id,LongArgumentType.getLong(c,"entry"));return 1;}))))
+            .then(literal("reissue").requires(CartItemRecovery::canReissue)
+                .then(argument("id", StringArgumentType.word()).then(argument("entry", LongArgumentType.longArg(1))
+                    .then(argument("reason", StringArgumentType.greedyString()).executes(c -> {
+                        UUID id = parse(c.getSource(), StringArgumentType.getString(c, "id"));
+                        if (id == null) return 0;
+                        CartItemRecovery.previewReissue(c.getSource(), id, LongArgumentType.getLong(c, "entry"),
+                                StringArgumentType.getString(c, "reason"));
+                        return 1;
+                    })))))
+            .then(literal("confirm-reissue").requires(CartItemRecovery::canReissue)
+                .then(argument("id", StringArgumentType.word()).then(argument("entry", LongArgumentType.longArg(1))
+                    .then(argument("token", StringArgumentType.word()).executes(c -> {
+                        UUID id = parse(c.getSource(), StringArgumentType.getString(c, "id"));
+                        UUID token = parse(c.getSource(), StringArgumentType.getString(c, "token"));
+                        if (id == null || token == null) return 0;
+                        CartItemRecovery.confirm(c.getSource(), id, LongArgumentType.getLong(c, "entry"), token);
+                        return 1;
+                    })))))
             .then(literal("cancel-recovery").executes(c->{CartItemRecovery.cancel(c.getSource());return 1;}))
             .then(literal("history").then(argument("id",StringArgumentType.word())
                 .executes(c->{history(c.getSource(),StringArgumentType.getString(c,"id"),0);return 1;})

@@ -41,7 +41,7 @@ public final class ModAuditDetails {
         return direction+" "+operation.getLong("TransferredMB")+" mB; опыт игрока "+signed(operation.getLong("PlayerExperienceDelta"));
     }
     public static List<Component> describe(LogEntry row) {
-        if(row.type==ActionType.CAPTURE_GAP)return List.of(Component.literal("Перерыв захвата Logger для защиты TPS"),Component.literal(row.extra==null?"":row.extra),Component.literal("Счётчики заданий и проверок не равны числу игровых событий. Принятые записи сохраняются."));
+        if(row.type==ActionType.CAPTURE_GAP)return List.of(Component.literal("Пропуск захвата Logger"),Component.literal(row.extra==null?"":row.extra),Component.literal("Счётчики заданий и проверок не равны числу игровых событий. Принятые записи сохраняются."));
         if(row.type==ActionType.LOGGER_DIAGNOSTIC)return List.of(Component.literal("Служебная проверка доставки Logger"),Component.literal(row.extra==null?"":row.extra),Component.literal("Игровые блоки, контейнеры и механизмы этой проверкой не менялись."));
         boolean slotRow=row.extra!=null&&row.extra.startsWith("container slot ");
         if(!slotRow&&(row.source==null||!row.source.startsWith("mod:")))return List.of();

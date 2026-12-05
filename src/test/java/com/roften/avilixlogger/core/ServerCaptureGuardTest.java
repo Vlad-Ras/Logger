@@ -50,10 +50,14 @@ final class ServerCaptureGuardTest {
         long previous = CaptureTypePolicy.mask();var q=new WeightedQueue<Integer>(1,10);
         CaptureTypePolicy.install(CaptureTypePolicy.changed(0,30,false));ServerCaptureGuard.start(Thread.currentThread(),gap->{});
         try {
-            q.put(1,5);var held=q.poll(100);
-            var release=new Thread(()->{long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(2);while(q.statistics().waitingProducers()==0 && System.nanoTime()<deadline)Thread.yield();q.complete(held);});release.start();
-            check(ServerCaptureGuard.enqueue(q,2,5)&&!ServerCaptureGuard.paused(),"no-pause mode paused or lost accepted work");
-            release.join(2000);check(q.statistics().waits()==1,"no-pause mode did not apply bounded backpressure");q.complete(q.poll(100));
+            q.put(1,5);
+            var held=q.poll(100);
+            check(!ServerCaptureGuard.enqueue(q,2,5), "No-pause mode exceeded the queue bound");
+            check(!ServerCaptureGuard.paused() && ServerCaptureGuard.captureAllowed(), "No-pause mode stopped capture");
+            check(ServerCaptureGuard.hasOpenGap() && ServerCaptureGuard.active().rejected()==1, "Missing overflow receipt");
+            check(q.statistics().waits()==0, "No-pause mode waited for capacity");
+            q.complete(held);
+            check(ServerCaptureGuard.enqueue(q,3,5) && q.poll(100).value()==3, "Capture did not continue after saturation");
         }finally{q.close();ServerCaptureGuard.stop();CaptureTypePolicy.install(previous);}
     }
     private static void oversized(){var q=new WeightedQueue<Integer>(1,10);ServerCaptureGuard.start(Thread.currentThread(),gap->{});

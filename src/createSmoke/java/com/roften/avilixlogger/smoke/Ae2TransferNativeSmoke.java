@@ -75,6 +75,7 @@ public final class Ae2TransferNativeSmoke {
         check(actual == 37 && memory.stored(key) == 37 && memory.mutations == 1, "partial native insert changed amount or repeated mutation");
         var inserted = required(Ae2Audit.transferRow(key, actual, Actionable.MODULATE, playerSource, true)); rows.add(inserted);
         check(player.getUUID().equals(inserted.actorUuid) && player.getName().getString().equals(inserted.actorName), "real player attribution lost");
+        check("*".equals(inserted.dim), "Player-only transfer without a terminal invented a position");
         var machinePos = new BlockPos(62, 100, 60);
         level.setBlockAndUpdate(machinePos, AEBlocks.INTERFACE.block().defaultBlockState());
         try {
