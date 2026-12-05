@@ -42,7 +42,7 @@ public final class CartGuiClientSmoke {
                 java.lang.management.ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed() / 1048576.0);
     }
     private static final String ID="51000000-0000-0000-0000-000000000001";
-    private static final List<String> FILES=List.of("cart-gui-history.png","cart-gui-actions.png","cart-gui-confirm.png","cart-gui-results.png","logger-actions.png","logger-action-results.png","logger-guide.png","logger-main.png","logger-capture-types.png","logger-time-range.png","logger-modules.png","logger-opac.png","logger-performance-results.png","logger-capture-paused.png","logger-capture-handlers.png","logger-row-actions.png","logger-client-report.png","logger-sections.png","logger-server-logs.png","logger-recovery-period.png","logger-recovery-moment.png");
+    private static final List<String> FILES=List.of("cart-gui-history.png","cart-gui-actions.png","cart-gui-confirm.png","cart-gui-results.png","logger-actions.png","logger-action-results.png","logger-guide.png","logger-main.png","logger-capture-types.png","logger-time-range.png","logger-modules.png","logger-opac.png","logger-performance-results.png","logger-capture-paused.png","logger-capture-handlers.png","logger-row-actions.png","logger-client-report.png","logger-sections.png","logger-server-logs.png","logger-recovery-period.png","logger-recovery-moment.png","logger-report-history.png","cart-gui-reissue-reason.png");
     @SubscribeEvent public static void tick(ClientTickEvent.Post event){
         if(!Boolean.getBoolean("avilixlogger.guiSmoke")||finished)return;
         var mc=Minecraft.getInstance();
@@ -421,6 +421,45 @@ public final class CartGuiClientSmoke {
                 else if (stage == 20) {
                     var screen=new com.roften.avilixlogger.client.gui.RecoveryScreen(root);mc.setScreen(screen);
                     clickLabel(screen,"Состояние на момент");
+                }
+                else if (stage == 21) {
+                    var type = Class.forName("com.roften.avilixlogger.client.gui.ClientReportScreen");
+                    var constructor = type.getDeclaredConstructor(Screen.class);
+                    constructor.setAccessible(true);
+                    var screen = (Screen) constructor.newInstance(root);
+                    mc.setScreen(screen);
+                    var tab = type.getDeclaredField("tab");
+                    tab.setAccessible(true);
+                    var history = java.util.Arrays.stream(tab.getType().getEnumConstants())
+                            .filter(value -> value.toString().equals("HISTORY")).findFirst().orElseThrow();
+                    tab.set(screen, history);
+                    var request = type.getDeclaredField("historyRequest");
+                    request.setAccessible(true);
+                    request.setLong(screen, 401L);
+                    String removed = "05.12.2026 11:00 · мод test_mod · отсутствует";
+                    com.roften.avilixlogger.client.gui.LogViewerClientHooks.acceptClientReportHistory(
+                            new com.roften.avilixlogger.net.ClientReportViewPayloads.HistoryView(401, 2, 3,
+                                    "История AuditTarget за 7 суток · 2/3", List.of(removed)));
+                    var lines = type.getDeclaredField("lines");
+                    lines.setAccessible(true);
+                    check(lines.get(screen).toString().contains(removed), "GUI lost a removed mod");
+                    clickLabelPresent(screen, "← Предыдущая");
+                    clickLabelPresent(screen, "Следующая →");
+                    System.out.println("CLIENT_REPORT_HISTORY_GUI_OK: retained removal and bounded pagination in the report");
+                }
+                else if (stage == 22) {
+                    var type = Class.forName(CartHistoryScreen.class.getName() + "$ReissueReason");
+                    var constructor = type.getDeclaredConstructor(CartHistoryScreen.class, java.util.UUID.class, long.class);
+                    constructor.setAccessible(true);
+                    var screen = (Screen) constructor.newInstance(root, java.util.UUID.fromString(ID), 100L);
+                    mc.setScreen(screen);
+                    check(screen.children().stream().anyMatch(widget -> widget instanceof net.minecraft.client.gui.components.EditBox
+                            && widget.getClass().getName().equals("com.roften.avilixlogger.client.gui.LoggerGuiWidgets$ScaledEditBox")),
+                            "reissue form lost the shared reason input");
+                    check(screen.children().stream().anyMatch(widget -> widget instanceof net.minecraft.client.gui.components.Button button
+                            && button.getMessage().getString().equals("Предпросмотр") && !button.active),
+                            "reissue preview allowed a missing reason");
+                    System.out.println("CART_REISSUE_GUI_OK: shared reason input and explicit preview");
                 }
                 if(stage<FILES.size())layout(mc.screen,mc);
                 if(stage==14){

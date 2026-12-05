@@ -30,7 +30,7 @@ import java.util.stream.Collectors;
 
 final class ClientReportScreen extends LoggerScreen {
     private enum Tab {
-        OVERVIEW("Сводка"), MODS("Моды"), PACKS("Ресурс-паки"), COMMANDS("Команды");
+        OVERVIEW("Сводка"), MODS("Моды"), PACKS("Ресурс-паки"), COMMANDS("Команды"), HISTORY("История");
         private final String label;
         Tab(String label) { this.label = label; }
     }
@@ -52,6 +52,12 @@ final class ClientReportScreen extends LoggerScreen {
     private long previewRequest;
     private long commandsRequest;
     private boolean commandsLoaded;
+    private long historyRequest;
+    private int historyPage = 1, historyPages = 1;
+    private boolean historyLoaded;
+    private String historyStatus = "";
+    private List<String> historyRows = List.of();
+    private Button previousHistory, nextHistory;
     private net.minecraft.client.gui.components.EditBox inventorySearch;
     private String modSearch = "", packSearch = "";
     private Button acquireButton, freshButton, cachedButton, copyButton, exportButton;
@@ -93,13 +99,18 @@ final class ClientReportScreen extends LoggerScreen {
         freshButton.setTooltip(Tooltip.create(Component.literal("Заново собрать отчёт, если игрок сейчас в сети. Ранее сохранённый отчёт остаётся на экране.")));
 
         tabs.clear();
-        int tabWidth = (paneWidth - 3 * gap) / 4;
-        for (Tab value : Tab.values()) {
-            int x = left + value.ordinal() * (tabWidth + gap);
-            var button = button(value.label, x, 86, value == Tab.COMMANDS ? left + paneWidth - x : tabWidth,
-                    () -> openTab(value));
-            tabs.add(button);
+        int tabCount = historyAvailable() ? Tab.values().length : Tab.COMMANDS.ordinal() + 1;
+        int tabWidth = (paneWidth - (tabCount - 1) * gap) / tabCount;
+        for (int i = 0; i < tabCount; i++) {
+            Tab value = Tab.values()[i];
+            int x = left + i * (tabWidth + gap);
+            tabs.add(button(value.label, x, 86, i == tabCount - 1 ? left + paneWidth - x : tabWidth,
+                    () -> openTab(value)));
         }
+        int historyWidth = (paneWidth - gap) / 2;
+        previousHistory = button("← Предыдущая", left, 112, historyWidth, () -> sendHistory(historyPage - 1));
+        nextHistory = button("Следующая →", left + historyWidth + gap, 112, paneWidth - historyWidth - gap,
+                () -> sendHistory(historyPage + 1));
         inventorySearch = addRenderableWidget(new LoggerGuiWidgets.ScaledEditBox(font, left, 112, paneWidth, 20,
                 Component.literal("Поиск по имени, ID или SHA-256"), this::scale));
         inventorySearch.setMaxLength(128);
@@ -138,6 +149,11 @@ final class ClientReportScreen extends LoggerScreen {
         exportStatus = "";
         commands = List.of();
         commandsLoaded = false;
+        historyRequest = 0;
+        historyPage = historyPages = 1;
+        historyLoaded = false;
+        historyStatus = "";
+        historyRows = List.of();
         status = "Откройте сохранённый отчёт или обновите его, если игрок онлайн.";
         commandStatus = "Нажмите «Команды», чтобы загрузить записи для этого ника.";
         rebuild();
@@ -148,7 +164,35 @@ final class ClientReportScreen extends LoggerScreen {
         if (showsInventorySearch()) inventorySearch.setValue(tab == Tab.PACKS ? packSearch : modSearch);
         if (tab == Tab.COMMANDS && !commandsLoaded && commandsRequest == 0 && ClientReportViewPayloads.validName(nickname)) {
             send(Action.COMMANDS);
+        } else if (tab == Tab.HISTORY && !historyLoaded && historyRequest == 0) {
+            sendHistory(1);
         }
+        rebuild();
+    }
+
+    private static boolean historyAvailable() {
+        var connection = Minecraft.getInstance().getConnection();
+        return connection != null && connection.hasChannel(ClientReportViewPayloads.HistoryQuery.TYPE)
+                && connection.hasChannel(ClientReportViewPayloads.HistoryView.TYPE);
+    }
+
+    private void sendHistory(int page) {
+        if (!available() || !historyAvailable() || !ClientReportViewPayloads.validName(nickname)
+                || page < 1 || page > historyPages || historyRequest != 0) return;
+        historyRequest = ++sequence;
+        historyStatus = "Загружаю историю…";
+        PacketDistributor.sendToServer(new ClientReportViewPayloads.HistoryQuery(historyRequest, nickname, page));
+        rebuild();
+    }
+
+    void acceptHistory(ClientReportViewPayloads.HistoryView view) {
+        if (historyRequest == 0 || historyRequest != view.id()) return;
+        historyRequest = 0;
+        historyLoaded = !view.rows().isEmpty();
+        historyPage = view.page();
+        historyPages = view.pages();
+        historyStatus = view.status();
+        historyRows = view.rows();
         rebuild();
     }
 
@@ -185,6 +229,7 @@ final class ClientReportScreen extends LoggerScreen {
         if (view.id() != 0 && view.id() == reportRequest) {
             if (view.report() != null) {
                 snapshot = view;
+                historyLoaded = false;
                 status = view.message();
             } else status = view.message();
         } else if (view.id() != 0 && view.id() == previewRequest) {
@@ -265,7 +310,11 @@ final class ClientReportScreen extends LoggerScreen {
 
     private void rebuild() {
         var content = new ArrayList<Component>();
-        if (tab == Tab.COMMANDS) {
+        if (tab == Tab.HISTORY) {
+            if (historyStatus.isEmpty()) content.add(Component.literal("Введите ник игрока для просмотра истории."));
+            else content.add(heading(historyStatus));
+            for (String row : historyRows) content.add(Component.literal(row));
+        } else if (tab == Tab.COMMANDS) {
             content.add(heading("Серверные команды · последние 24 часа"));
             if (!commandStatus.isEmpty()) content.add(Component.literal(commandStatus));
             commands.forEach(line -> content.add(Component.literal(line)));
@@ -318,7 +367,7 @@ final class ClientReportScreen extends LoggerScreen {
                         if (hash != null) content.add(Component.literal("SHA-256  " + hash).withStyle(ChatFormatting.GRAY));
                     }
                 }
-                case COMMANDS -> throw new IllegalStateException("Commands have their own view");
+                case COMMANDS, HISTORY -> throw new IllegalStateException("Separate report view");
             }
         }
         lines = List.copyOf(content);
@@ -326,8 +375,13 @@ final class ClientReportScreen extends LoggerScreen {
         inventorySearch.visible = showsInventorySearch();
         inventorySearch.active = inventorySearch.visible;
         if (!inventorySearch.visible && getFocused() == inventorySearch) setFocused(null);
+        previousHistory.visible = nextHistory.visible = tab == Tab.HISTORY;
+        previousHistory.active = tab == Tab.HISTORY && historyRequest == 0 && historyPage > 1;
+        nextHistory.active = tab == Tab.HISTORY && historyRequest == 0 && historyPage < historyPages;
         for (int i = 0; i < tabs.size(); i++) {
-            tabs.get(i).active = i != tab.ordinal() || tab == Tab.COMMANDS && !commandsLoaded && commandsRequest == 0;
+            tabs.get(i).active = i != tab.ordinal()
+                    || tab == Tab.COMMANDS && !commandsLoaded && commandsRequest == 0
+                    || tab == Tab.HISTORY && !historyLoaded && historyRequest == 0;
         }
         if (freshButton != null) {
             boolean valid = ClientReportViewPayloads.validName(nickname);
@@ -335,13 +389,17 @@ final class ClientReportScreen extends LoggerScreen {
             freshButton.active = valid;
             cachedButton.active = valid;
             exportButton.active = snapshot != null && !exportPending;
-            copyButton.active = snapshot != null && tab != Tab.COMMANDS || tab == Tab.COMMANDS && !commands.isEmpty();
+            copyButton.active = switch (tab) {
+                case HISTORY -> !historyRows.isEmpty();
+                case COMMANDS -> !commands.isEmpty();
+                default -> snapshot != null;
+            };
         }
     }
 
     private boolean showsInventorySearch() { return tab == Tab.MODS || tab == Tab.PACKS; }
 
-    private int contentTop() { return showsInventorySearch() ? 136 : 112; }
+    private int contentTop() { return showsInventorySearch() || tab == Tab.HISTORY ? 136 : 112; }
 
     private static String normalizeQuery(String query) { return query.strip().toLowerCase(java.util.Locale.ROOT); }
 

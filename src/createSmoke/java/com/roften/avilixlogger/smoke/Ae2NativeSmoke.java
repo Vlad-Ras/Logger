@@ -165,9 +165,8 @@ public final class Ae2NativeSmoke {
         try {
             var host = (InterfaceLogicHost) Objects.requireNonNull(level.getBlockEntity(pos));
             var previousMenu = new AEBaseMenu(null, 49, player.getInventory(), host) {};
-            Method address = Ae2Audit.class.getDeclaredMethod("targetPos", AEBaseMenu.class, ServerPlayer.class);
-            address.setAccessible(true);
-            check(address.invoke(null, previousMenu, player).equals(pos), "address followed replacement menu instead of captured target");
+            String expected = level.dimension().location() + "@" + pos.getX() + ',' + pos.getY() + ',' + pos.getZ();
+            check(expected.equals(Ae2Audit.menuAddress(previousMenu)), "address followed replacement menu instead of captured target");
             var key = AEItemKey.of(Items.STONE);
             host.getConfig().setStack(0, new GenericStack(key, 8));
             int[] reads = {0}, configReads = {0}, returns = {0}; boolean[] fail = {false};

@@ -193,6 +193,10 @@ public final class LogViewerClientHooks {
         if (Minecraft.getInstance().screen instanceof ClientReportAlertsScreen screen) screen.accept(view);
     }
 
+    public static void acceptClientReportHistory(ClientReportViewPayloads.HistoryView view) {
+        if (Minecraft.getInstance().screen instanceof ClientReportScreen screen) screen.acceptHistory(view);
+    }
+
     public static void acceptClientReportView(ClientReportViewPayloads.View view) {
         if (Minecraft.getInstance().screen instanceof ClientReportScreen screen) screen.accept(view);
     }

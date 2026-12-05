@@ -112,4 +112,58 @@ public final class ClientReportViewPayloads {
                 buf -> new LauncherView(View.decode(buf, ClientReportPayloads.Report.LAUNCHER_VIEW_CODEC)));
         @Override public Type<LauncherView> type() { return TYPE; }
     }
+
+    public static final int HISTORY_PAGE_SIZE = 12;
+    public static final int MAX_HISTORY_PAGES = 256;
+
+    public record HistoryQuery(long id, String player, int page) implements CustomPacketPayload {
+        public HistoryQuery {
+            if (id <= 0 || !validName(player) || page < 1 || page > MAX_HISTORY_PAGES) {
+                throw new IllegalArgumentException("Invalid client report history query");
+            }
+        }
+        public static final Type<HistoryQuery> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(AvilixLoggerMod.MOD_ID, "client_report_history_query"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, HistoryQuery> CODEC = StreamCodec.of(
+                (buf, query) -> {
+                    buf.writeLong(query.id());
+                    buf.writeUtf(query.player(), 16);
+                    buf.writeVarInt(query.page());
+                }, buf -> new HistoryQuery(buf.readLong(), buf.readUtf(16), buf.readVarInt()));
+        @Override public Type<HistoryQuery> type() { return TYPE; }
+    }
+
+    public record HistoryView(long id, int page, int pages, String status, List<String> rows) implements CustomPacketPayload {
+        private static final int LINE_LENGTH = 768;
+
+        public HistoryView {
+            rows = List.copyOf(rows);
+            if (page < 1 || page > MAX_HISTORY_PAGES || pages < 1 || pages > MAX_HISTORY_PAGES
+                    || rows.size() > HISTORY_PAGE_SIZE) {
+                throw new IllegalArgumentException("Invalid client report history page");
+            }
+        }
+        public static final Type<HistoryView> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(AvilixLoggerMod.MOD_ID, "client_report_history_view"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, HistoryView> CODEC = StreamCodec.of(
+                (buf, view) -> {
+                    buf.writeLong(view.id());
+                    buf.writeVarInt(view.page());
+                    buf.writeVarInt(view.pages());
+                    buf.writeUtf(view.status(), 256);
+                    buf.writeVarInt(view.rows().size());
+                    for (String row : view.rows()) buf.writeUtf(row, LINE_LENGTH);
+                }, buf -> {
+                    long id = buf.readLong();
+                    int page = buf.readVarInt();
+                    int pages = buf.readVarInt();
+                    String status = buf.readUtf(256);
+                    int size = buf.readVarInt();
+                    if (size < 0 || size > HISTORY_PAGE_SIZE) throw new IllegalArgumentException("Invalid history row count");
+                    var rows = new ArrayList<String>(size);
+                    for (int i = 0; i < size; i++) rows.add(buf.readUtf(LINE_LENGTH));
+                    return new HistoryView(id, page, pages, status, rows);
+                });
+        @Override public Type<HistoryView> type() { return TYPE; }
+    }
 }

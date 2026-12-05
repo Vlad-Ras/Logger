@@ -333,6 +333,11 @@ public final class LoggerNetwork {
         audit.playToServer(ClientReportHashesPayload.TYPE, ClientReportHashesPayload.CODEC, ClientReportNetwork::receiveHashes);
         audit.playToServer(ClientReportStatusPayloads.Status.TYPE, ClientReportStatusPayloads.Status.CODEC, ClientReportNetwork::receiveStatus);
         audit.playToServer(ClientReportViewPayloads.Query.TYPE, ClientReportViewPayloads.Query.CODEC, ClientReportNetwork::handleView);
+        audit.playToServer(ClientReportViewPayloads.HistoryQuery.TYPE, ClientReportViewPayloads.HistoryQuery.CODEC,
+                ClientReportNetwork::handleHistoryView);
+        audit.playToClient(ClientReportViewPayloads.HistoryView.TYPE, ClientReportViewPayloads.HistoryView.CODEC,
+                (payload, ctx) -> ctx.enqueueWork(() -> invokeClientHook("acceptClientReportHistory",
+                        new Class<?>[]{ClientReportViewPayloads.HistoryView.class}, new Object[]{payload})));
         audit.playToClient(ClientReportViewPayloads.FullView.TYPE, ClientReportViewPayloads.FullView.CODEC,
                 (payload, ctx) -> ctx.enqueueWork(() -> invokeClientHook("acceptClientReportView",
                         new Class<?>[]{ClientReportViewPayloads.View.class}, new Object[]{payload.view()})));

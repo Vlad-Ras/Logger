@@ -128,7 +128,7 @@ public final class ClientReportNetwork {
                         .then(Commands.literal("history")
                                 .requires(source -> source.getEntity() instanceof ServerPlayer)
                                 .executes(ctx -> history(ctx.getSource(), StringArgumentType.getString(ctx, "player"), 1))
-                                .then(Commands.argument("page", IntegerArgumentType.integer(1, 256))
+                                .then(Commands.argument("page", IntegerArgumentType.integer(1, ClientReportViewPayloads.MAX_HISTORY_PAGES))
                                         .executes(ctx -> history(ctx.getSource(), StringArgumentType.getString(ctx, "player"),
                                                 IntegerArgumentType.getInteger(ctx, "page"))))));
     }
@@ -613,70 +613,96 @@ public final class ClientReportNetwork {
         }
     }
 
+    static void handleHistoryView(ClientReportViewPayloads.HistoryQuery query, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            if (!(context.player() instanceof ServerPlayer player) || !LoggerNetwork.isClientPresent(player)
+                    || !player.connection.hasChannel(ClientReportViewPayloads.HistoryView.TYPE)) return;
+            var source = player.createCommandSourceStack();
+            if (!canRequest(source)) return;
+            readHistory(source, query.player(), query.page(), query.id(), view -> PacketDistributor.sendToPlayer(player, view));
+        });
+    }
+
     private static int history(CommandSourceStack source, String playerName, int page) {
-        var reply = new Reply(source, null);
-        if (!ready(playerName, reply)) return 0;
+        return readHistory(source, playerName, page, 0, view -> {
+            if (!view.status().isEmpty()) source.sendSystemMessage(Component.literal(view.status()));
+            for (String row : view.rows()) source.sendSystemMessage(Component.literal(row));
+            if (page > 1) sendHistoryLink(source, playerName, Math.min(page - 1, view.pages()), "Предыдущая");
+            if (page < view.pages()) sendHistoryLink(source, playerName, page + 1, "Следующая");
+        });
+    }
+
+    private static int readHistory(CommandSourceStack source, String playerName, int page, long id,
+                                   java.util.function.Consumer<ClientReportViewPayloads.HistoryView> output) {
+        if (!ClientReportViewPayloads.validName(playerName)) {
+            output.accept(emptyHistory(id, page, "Введите ник Minecraft."));
+            return 0;
+        }
+        if (!enabled() || !LoggerConfig.isEnabled()) {
+            output.accept(emptyHistory(id, page, "Отчёты о клиентах выключены."));
+            return 0;
+        }
         var storage = LoggerRuntime.clientReportStorage();
-        if (storage == null) return feedback(reply, "ClickHouse ещё недоступен. Повторите запрос позже.", true);
+        if (storage == null) {
+            output.accept(emptyHistory(id, page, "ClickHouse ещё недоступен. Повторите запрос позже."));
+            return 0;
+        }
         var server = source.getServer();
         var online = server.getPlayerList().getPlayerByName(playerName);
         UUID playerId = online == null ? null : online.getUUID();
         long generation = reportGeneration;
-        int pageSize = 12;
         try {
             LoggerNetwork.executeClientReportRead(() -> {
+                ClientReportViewPayloads.HistoryView result;
                 try {
-                    var history = storage.findClientReportHistory(playerId, playerName, page, pageSize);
-                    server.execute(() -> {
-                        if (generation != reportGeneration || !enabled() || !LoggerConfig.isEnabled() || !canDeliver(source)) return;
-                        if (history == null) {
-                            feedback(reply, "Нет сохранённого отчёта игрока " + playerName + ".", true);
-                            return;
-                        }
-                        writeHistory(source, playerName, page, pageSize, history);
-                    });
+                    var history = storage.findClientReportHistory(playerId, playerName, page, ClientReportViewPayloads.HISTORY_PAGE_SIZE);
+                    result = history == null ? emptyHistory(id, page, "Нет сохранённого отчёта игрока " + playerName + ".")
+                            : historyView(id, page, history);
                 } catch (IOException | RuntimeException failure) {
-                    server.execute(() -> {
-                        if (generation == reportGeneration && enabled() && LoggerConfig.isEnabled()) {
-                            notifyRequester(reply, "Историю отчёта не удалось прочитать из ClickHouse.");
-                        }
-                    });
+                    result = emptyHistory(id, page, "Историю отчёта не удалось прочитать из ClickHouse.");
                 }
+                var response = result;
+                server.execute(() -> {
+                    if (generation == reportGeneration && enabled() && LoggerConfig.isEnabled() && canDeliver(source)) {
+                        output.accept(response);
+                    }
+                });
             });
-            return feedback(reply, "Загружаю историю отчёта…", false);
+            return 1;
         } catch (RejectedExecutionException busy) {
-            return feedback(reply, "Очередь отчётов занята. Повторите запрос позже.", true);
+            output.accept(emptyHistory(id, page, "Очередь отчётов занята. Повторите запрос позже."));
+            return 0;
         }
     }
 
-    private static void writeHistory(CommandSourceStack source, String nickname, int page, int pageSize,
-                                     ClientReportHistory.Page history) {
-        int pages = Math.max(1, Math.ceilDiv(history.total(), pageSize));
-        source.sendSystemMessage(Component.literal("История " + history.player() + " за 7 суток · " + page + "/" + pages));
-        if (history.truncated()) source.sendSystemMessage(Component.literal("Достигнут лимит истории. Часть ранних изменений недоступна."));
-        if (history.total() == 0) source.sendSystemMessage(Component.literal("Изменений за последние семь суток нет."));
-        if (page > pages) source.sendSystemMessage(Component.literal("Такой страницы нет."));
-        for (var change : history.changes()) {
-            String time = REPORT_TIME.format(Instant.ofEpochMilli(change.detectedAt()).atZone(ZoneId.systemDefault()));
-            String kind = change.item().kind() == ClientReportHistory.Kind.MOD ? "мод" : "ресурс-пак";
-            String type = switch (change.type()) {
-                case ADDED -> "обнаружен";
-                case REMOVED -> "отсутствует";
-                case RETURNED -> "снова обнаружен";
-                case UPDATED -> "изменился";
-            };
-            var line = Component.literal(time + " · " + kind + " " + change.item().id() + " · " + type);
-            String before = historyVersion(change.before());
-            String after = historyVersion(change.after());
-            if (!before.isEmpty() || !after.isEmpty()) {
-                String details = before.isEmpty() ? after : after.isEmpty() ? before : before + " → " + after;
-                line.withStyle(style -> style.withHoverEvent(new net.minecraft.network.chat.HoverEvent(
-                        net.minecraft.network.chat.HoverEvent.Action.SHOW_TEXT, Component.literal(details))));
-            }
-            source.sendSystemMessage(line);
-        }
-        if (page > 1) sendHistoryLink(source, nickname, Math.min(page - 1, pages), "Предыдущая");
-        if (page < pages) sendHistoryLink(source, nickname, page + 1, "Следующая");
+    private static ClientReportViewPayloads.HistoryView emptyHistory(long id, int page, String status) {
+        return new ClientReportViewPayloads.HistoryView(id, page, 1, status, List.of());
+    }
+
+    private static ClientReportViewPayloads.HistoryView historyView(long id, int page, ClientReportHistory.Page history) {
+        int pages = Math.max(1, Math.ceilDiv(history.total(), ClientReportViewPayloads.HISTORY_PAGE_SIZE));
+        String status = "История " + history.player() + " за 7 суток · " + page + "/" + pages;
+        if (history.truncated()) status += "\nДостигнут лимит истории. Часть ранних изменений недоступна.";
+        if (history.total() == 0) status += "\nИзменений за последние семь суток нет.";
+        if (page > pages) status += "\nТакой страницы нет.";
+        return new ClientReportViewPayloads.HistoryView(id, page, pages, status,
+                history.changes().stream().map(ClientReportNetwork::historyLine).toList());
+    }
+
+    private static String historyLine(ClientReportHistory.Change change) {
+        String time = REPORT_TIME.format(Instant.ofEpochMilli(change.detectedAt()).atZone(ZoneId.systemDefault()));
+        String kind = change.item().kind() == ClientReportHistory.Kind.MOD ? "мод" : "ресурс-пак";
+        String type = switch (change.type()) {
+            case ADDED -> "обнаружен";
+            case REMOVED -> "отсутствует";
+            case RETURNED -> "снова обнаружен";
+            case UPDATED -> "изменился";
+        };
+        String before = historyVersion(change.before());
+        String after = historyVersion(change.after());
+        String details = before.isEmpty() ? after : after.isEmpty() ? before : before + " → " + after;
+        return time + " · " + kind + " " + change.item().id() + " · " + type
+                + (details.isEmpty() ? "" : "\n" + details);
     }
 
     private static String historyVersion(ClientReportHistory.Version version) {

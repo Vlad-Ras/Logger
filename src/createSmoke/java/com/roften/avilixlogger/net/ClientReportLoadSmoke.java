@@ -222,6 +222,25 @@ public final class ClientReportLoadSmoke {
             int teleportBytes = buffer.readableBytes();
             System.out.printf(Locale.ROOT, "LOGGER_PAYLOAD_PROFILE preview_512_bytes=%d alerts_32_bytes=%d log_chunk_bytes=%d teleport_request_bytes=%d%n",
                     previewBytes, alertBytes, exportBytes, teleportBytes);
+            buffer.clear();
+            var historyQuery = new ClientReportViewPayloads.HistoryQuery(43, "AuditTarget", 4);
+            ClientReportViewPayloads.HistoryQuery.CODEC.encode(buffer, historyQuery);
+            int queryBytes = buffer.readableBytes();
+            if (!historyQuery.equals(ClientReportViewPayloads.HistoryQuery.CODEC.decode(buffer)) || buffer.isReadable()) {
+                throw new AssertionError("Client report history query changed on wire");
+            }
+            buffer.clear();
+            var changes = IntStream.range(0, ClientReportViewPayloads.HISTORY_PAGE_SIZE)
+                    .mapToObj(i -> "05.12.2026 11:00:00 +03:00 · мод test_" + i + " · отсутствует\nSHA-256 " + "cd".repeat(32))
+                    .toList();
+            var history = new ClientReportViewPayloads.HistoryView(43, 4, 5, "История за семь суток", changes);
+            ClientReportViewPayloads.HistoryView.CODEC.encode(buffer, history);
+            int historyBytes = buffer.readableBytes();
+            if (!history.equals(ClientReportViewPayloads.HistoryView.CODEC.decode(buffer)) || buffer.isReadable()) {
+                throw new AssertionError("Client report history page changed on wire");
+            }
+            System.out.printf(Locale.ROOT, "CLIENT_REPORT_HISTORY_WIRE_OK query_bytes=%d history_page_bytes=%d%n",
+                    queryBytes, historyBytes);
         } finally {
             buffer.release();
         }
