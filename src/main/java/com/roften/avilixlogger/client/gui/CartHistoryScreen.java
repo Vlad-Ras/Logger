@@ -278,7 +278,7 @@ public final class CartHistoryScreen extends LoggerScreen {
 
         @Override protected void init() {
             int w = width - 40;
-            var reason = addRenderableWidget(new LoggerGuiWidgets.ScaledEditBox(font, 20, 84, w, 20,
+            var reason = addRenderableWidget(new LoggerGuiWidgets.ScaledEditBox(font, 20, 96, w, 20,
                     Component.literal("Причина повторной выдачи"), () -> LogViewerScreen.sharedControlScale(width, height)));
             reason.setHint(Component.literal("Причина повторной выдачи"));
             reason.setMaxLength(160);
@@ -295,6 +295,7 @@ public final class CartHistoryScreen extends LoggerScreen {
         @Override public void render(GuiGraphics graphics, int x, int y, float dt) {
             background(graphics);
             text(graphics, "UUID " + cart + "\nЗапись #" + entry, 40, 78);
+            graphics.drawString(font, "Причина повторной выдачи", 20, 82, 0xDCE6F0);
             super.render(graphics, x, y, dt);
         }
     }

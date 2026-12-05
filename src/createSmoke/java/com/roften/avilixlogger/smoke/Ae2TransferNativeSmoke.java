@@ -75,7 +75,18 @@ public final class Ae2TransferNativeSmoke {
         check(actual == 37 && memory.stored(key) == 37 && memory.mutations == 1, "partial native insert changed amount or repeated mutation");
         var inserted = required(Ae2Audit.transferRow(key, actual, Actionable.MODULATE, playerSource, true)); rows.add(inserted);
         check(player.getUUID().equals(inserted.actorUuid) && player.getName().getString().equals(inserted.actorName), "real player attribution lost");
-        check("*".equals(inserted.dim), "Player-only transfer without a terminal invented a position");
+        var openMenu = player.containerMenu;
+        var terminal = (net.minecraft.world.level.block.entity.BlockEntity) ((appeng.menu.AEBaseMenu) openMenu).getTarget();
+        var terminalPos = terminal.getBlockPos();
+        check(inserted.dim.equals(level.dimension().location().toString()) && inserted.x == terminalPos.getX()
+                && inserted.y == terminalPos.getY() && inserted.z == terminalPos.getZ(), "Real terminal position was lost");
+        try {
+            player.containerMenu = player.inventoryMenu;
+            var noTerminal = required(Ae2Audit.transferRow(key, actual, Actionable.MODULATE, playerSource, true));
+            check("*".equals(noTerminal.dim), "Player-only transfer without a terminal invented a position");
+        } finally {
+            player.containerMenu = openMenu;
+        }
         var machinePos = new BlockPos(62, 100, 60);
         level.setBlockAndUpdate(machinePos, AEBlocks.INTERFACE.block().defaultBlockState());
         try {

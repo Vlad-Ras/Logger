@@ -424,10 +424,14 @@ public final class CartGuiClientSmoke {
                 }
                 else if (stage == 21) {
                     var type = Class.forName("com.roften.avilixlogger.client.gui.ClientReportScreen");
-                    var constructor = type.getDeclaredConstructor(Screen.class);
+                    var constructor = type.getDeclaredConstructor(Screen.class, boolean.class);
                     constructor.setAccessible(true);
-                    var screen = (Screen) constructor.newInstance(root);
+                    var screen = (Screen) constructor.newInstance(root, true);
                     mc.setScreen(screen);
+                    clickLabelPresent(screen, "История");
+                    var input = screen.children().stream().filter(net.minecraft.client.gui.components.EditBox.class::isInstance)
+                            .map(net.minecraft.client.gui.components.EditBox.class::cast).findFirst().orElseThrow();
+                    input.setValue("AuditTarget");
                     var tab = type.getDeclaredField("tab");
                     tab.setAccessible(true);
                     var history = java.util.Arrays.stream(tab.getType().getEnumConstants())

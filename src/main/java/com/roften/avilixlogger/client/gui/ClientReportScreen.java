@@ -39,6 +39,7 @@ final class ClientReportScreen extends LoggerScreen {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("dd.MM.uuuu HH:mm:ss XXX");
     private static long sequence;
     private final Screen parent;
+    private final boolean historySupported;
     private final WrappedLogText layout = new WrappedLogText();
     private final List<Button> tabs = new ArrayList<>();
     private Tab tab = Tab.OVERVIEW;
@@ -66,8 +67,13 @@ final class ClientReportScreen extends LoggerScreen {
     private int left, paneWidth, scroll;
 
     ClientReportScreen(Screen parent) {
+        this(parent, historyAvailable());
+    }
+
+    ClientReportScreen(Screen parent, boolean historySupported) {
         super(Component.literal("Отчёты о клиентах"));
         this.parent = parent;
+        this.historySupported = historySupported;
     }
 
     static boolean available() {
@@ -99,7 +105,7 @@ final class ClientReportScreen extends LoggerScreen {
         freshButton.setTooltip(Tooltip.create(Component.literal("Заново собрать отчёт, если игрок сейчас в сети. Ранее сохранённый отчёт остаётся на экране.")));
 
         tabs.clear();
-        int tabCount = historyAvailable() ? Tab.values().length : Tab.COMMANDS.ordinal() + 1;
+        int tabCount = historySupported ? Tab.values().length : Tab.COMMANDS.ordinal() + 1;
         int tabWidth = (paneWidth - (tabCount - 1) * gap) / tabCount;
         for (int i = 0; i < tabCount; i++) {
             Tab value = Tab.values()[i];
